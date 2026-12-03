@@ -6,17 +6,20 @@ on:
         description: Committed release version (for example v0.3.0-alpha.1)
         required: true
         type: string
+  push:
+    tags:
+      - 'v*.*.*-alpha.*'
 permissions:
   contents: read
 concurrency:
   group: publish-release
   cancel-in-progress: false
 env:
-  RELEASE_VERSION: ${{ inputs.version }}
+  RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -28,6 +31,8 @@ jobs:
       version: ${{ steps.validate.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v7.0.0
         with:
           go-version-file: go.mod
@@ -37,7 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          ./hack/release-guard.sh
           gh run list --workflow ci.yaml --commit "$GITHUB_SHA" --event push --json conclusion,headSha --limit 20 > /tmp/release-ci.json
           python3 - <<'PY'
           import json,os
@@ -70,7 +76,7 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           build-args: |
-            VERSION=${{ inputs.version }}
+            VERSION=${{ env.RELEASE_VERSION }}
           push: true
           tags: ghcr.io/nimeshbuilds/replicove:${{ steps.validate.outputs.version }}
           labels: |
@@ -90,7 +96,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.1
         with:
           name: replicove-release
-          path: dist/${{ inputs.version }}/
+          path: dist/${{ env.RELEASE_VERSION }}/
           retention-days: 30
       - name: Publish OCI Helm chart
         env:
@@ -288,6 +294,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8.0.1
         with:
           name: replicove-release

@@ -11,7 +11,9 @@ sha="${GITHUB_SHA:-}"
 chart_path="${CHART_PATH:-charts/replicove/Chart.yaml}"
 main_ref="${MAIN_REF:-origin/main}"
 
-if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]; then
+# Each numeric component is a decimal integer without leading zeros.
+version_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*)$'
+if [[ ! "$version" =~ $version_re ]]; then
   echo "Release version must match vMAJOR.MINOR.PATCH-alpha.N, got: ${version}" >&2
   exit 1
 fi

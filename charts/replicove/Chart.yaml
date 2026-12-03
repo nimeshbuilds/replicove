@@ -2,8 +2,8 @@ apiVersion: v2
 name: replicove
 description: Kubernetes replica environments powered by vCluster
 type: application
-version: 0.3.0-alpha.2
-appVersion: 0.3.0-alpha.2
+version: 0.3.0-alpha.3
+appVersion: 0.3.0-alpha.3
 home: https://nimeshbuilds.github.io/replicove/
 icon: https://nimeshbuilds.github.io/replicove/assets/brand/replicove-icon.png
 sources:

@@ -1,8 +1,8 @@
-Replicove v0.3.0-alpha.2 fixes cleanup of copied PVCs in replica-owned guest namespaces. A guest-created Pod can keep a PVC protected after its deletion is requested; cleanup now also starts deletion of the owned namespace so those consumers can drain. Existing borrowed namespaces and their unrelated resources remain protected. Custom-resource and controller cleanup keeps its dependency order, and all deletions still require the recorded object identity and ownership markers.
+Replicove v0.3.0-alpha.3 tightens how stored plans scope the credentials and resources they may copy, and adds tests for the in-scope and out-of-scope cases. Operators should upgrade to this release and refresh existing replicas so they use this version's grant-scope handling.
 
 ```bash
 helm upgrade --install replicove oci://ghcr.io/nimeshbuilds/charts/replicove \
-  --version 0.3.0-alpha.2 \
+  --version 0.3.0-alpha.3 \
   --namespace replicove-system --create-namespace --wait --timeout 3m
 ```
 

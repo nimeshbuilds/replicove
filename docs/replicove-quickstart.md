@@ -8,11 +8,11 @@ The supported workflow is portable Kubernetes desired state. Cloud identity exch
 
 ## Install and create
 
-This guide targets v0.3.0-alpha.2. Download its matching CLI from [releases](https://github.com/nimeshbuilds/replicove/releases), or use `make build` and a matching source-built operator image for an unreleased revision. Use a disposable cluster. The [Helm quickstart](getting-started/helm.md) installs the operator with one command; the CLI installation below uses the same embedded chart:
+This guide targets v0.3.0-alpha.3. Download its matching CLI from [releases](https://github.com/nimeshbuilds/replicove/releases), or use `make build` and a matching source-built operator image for an unreleased revision. Use a disposable cluster. The [Helm quickstart](getting-started/helm.md) installs the operator with one command; the CLI installation below uses the same embedded chart:
 
 ```sh
 bin/replicove install --context YOUR_TEST_CONTEXT \
-  --image ghcr.io/nimeshbuilds/replicove:0.3.0-alpha.2 --values operator-values.yaml
+  --image ghcr.io/nimeshbuilds/replicove:0.3.0-alpha.3 --values operator-values.yaml
 kubectl --context YOUR_TEST_CONTEXT apply -f administrator-grant.yaml
 bin/replicove create integration --context YOUR_TEST_CONTEXT \
   --grant source-dev-lab --ttl 2h --manual \

@@ -52,7 +52,7 @@ The diagnostics, test-runner/pool, PostgreSQL, chaos, MCP and dashboard paths ha
 
 ```bash
 helm upgrade --install replicove oci://ghcr.io/nimeshbuilds/charts/replicove \
-  --version 0.3.0-alpha.2 \
+  --version 0.3.0-alpha.3 \
   --namespace replicove-system --create-namespace --wait --timeout 3m
 ```
 

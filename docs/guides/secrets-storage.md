@@ -26,7 +26,7 @@ secrets: Snapshot
 
 The operator needs the corresponding source Secret read permissions. Prefer exact grants; `name: "*"` is an explicit administrator capability and can expose unrelated credentials within the allowed source scope.
 
-ServiceAccount tokens, bootstrap tokens, and Helm release Secrets are excluded from raw Secret copying. Helm releases use their own grant and capture path. Chart-generated credentials are part of the captured chart snapshot; `Follow` does not independently rotate them.
+ServiceAccount tokens, bootstrap tokens, and Helm release Secrets are excluded from Secret copying. Secrets rendered by a granted Helm chart follow the same exact-name grant and credential-type rules as other Secrets. `Follow` reconciles changes only for individually granted source Secrets; it does not independently rotate chart-rendered credentials.
 
 A copied credential may still point to the same external database or account. Supply isolated test credentials or override endpoints before running workloads. Copying a Secret does not create a safe external-service replica.
 

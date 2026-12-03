@@ -100,3 +100,32 @@ func TestStatefulStorageOptInAndHeadlessService(t *testing.T) {
 		t.Fatal("claim mapping or fresh-volume contract failed")
 	}
 }
+
+func TestOptionalSecretRefsAreNotRequired(t *testing.T) {
+	optionalEnv := fixture(t, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"app","namespace":"source"},"spec":{"template":{"spec":{"containers":[{"name":"app","env":[{"name":"TOKEN","valueFrom":{"secretKeyRef":{"name":"password","key":"token","optional":true}}}],"envFrom":[{"secretRef":{"name":"settings","optional":true}}]}]}}}}`)
+	required := Dependencies(optionalEnv)
+	for _, id := range required {
+		if strings.Contains(id, "password") || strings.Contains(id, "settings") {
+			t.Fatalf("optional secret became a required dependency: %v", required)
+		}
+	}
+	optional := OptionalSecretDependencies(optionalEnv)
+	if len(optional) != 2 {
+		t.Fatalf("optional secrets: %v", optional)
+	}
+
+	volume := fixture(t, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"app","namespace":"source"},"spec":{"template":{"spec":{"containers":[{"name":"app","image":"test"}],"volumes":[{"name":"creds","secret":{"secretName":"password","optional":true}}]}}}}`)
+	volDeps := Dependencies(volume)
+	found := false
+	for _, id := range volDeps {
+		if strings.Contains(id, "password") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("volume secret with optional must stay required: %v", volDeps)
+	}
+	if opts := OptionalSecretDependencies(volume); len(opts) != 0 {
+		t.Fatalf("volume secret treated as optional secretKeyRef: %v", opts)
+	}
+}

@@ -46,6 +46,14 @@ type Engine struct {
 	Now                      func() time.Time
 	MirrorCleanup            func(context.Context, *state.State, bool) (bool, error)
 	MirrorPreparation        func(context.Context, *api.ClusterReplica, *state.State, *target.Connection) (bool, error)
+	// applyCalls, when non-nil, is incremented on every apply() entry. Tests
+	// use it to pin that a denied stored plan never reaches apply. Nil in
+	// production.
+	applyCalls *int
+	// connect, when non-nil, replaces target.Connect. Tests use it so a
+	// Ready runtime can reach apply() without a real guest cluster. Nil in
+	// production.
+	connect func(context.Context, *state.State, string) (*target.Connection, error)
 }
 
 func (w *Engine) Reconcile(ctx context.Context, obj *api.ClusterReplica) (ctrl.Result, error) {
@@ -148,6 +156,9 @@ func (w *Engine) Reconcile(ctx context.Context, obj *api.ClusterReplica) (ctrl.R
 			return w.report(ctx, obj, "Blocked", err, false)
 		}
 	}
+	if err := planCredentialsAllowed(st.Plan, grant, obj.Spec.Replication); err != nil {
+		return w.report(ctx, obj, "Blocked", err, false)
+	}
 	before := obj.DeepCopy()
 	obj.Status.ExpiresAt = &metav1.Time{Time: expires}
 	obj.Status.SourceVersion = st.Plan.SourceVersion
@@ -227,7 +238,12 @@ func (w *Engine) Reconcile(ctx context.Context, obj *api.ClusterReplica) (ctrl.R
 	if obj.Status.Runtime != nil {
 		release = obj.Status.Runtime.ReleaseName
 	}
-	conn, err := target.Connect(ctx, w.Client, st, release)
+	var conn *target.Connection
+	if w.connect != nil {
+		conn, err = w.connect(ctx, st, release)
+	} else {
+		conn, err = target.Connect(ctx, w.Client, st, release)
+	}
 	if err != nil {
 		return w.report(ctx, obj, "Connecting", err, false)
 	}

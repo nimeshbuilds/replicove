@@ -308,6 +308,17 @@ func podPaths(kind string) [][]string {
 
 // Dependencies returns desired-state references, never opaque values or tokens.
 func Dependencies(obj *unstructured.Unstructured) []string {
+	return collectDependencies(obj, false)
+}
+
+// OptionalSecretDependencies returns IDs of Secrets referenced only through
+// secretKeyRef or envFrom secretRef with optional:true. These are not
+// required capture dependencies.
+func OptionalSecretDependencies(obj *unstructured.Unstructured) []string {
+	return collectDependencies(obj, true)
+}
+
+func collectDependencies(obj *unstructured.Unstructured, optionalOnly bool) []string {
 	deps := []string{}
 	add := func(group, kind, ns, name string) {
 		if name != "" {
@@ -320,18 +331,35 @@ func Dependencies(obj *unstructured.Unstructured) []string {
 		if !ok {
 			continue
 		}
-		if sa, ok := pod["serviceAccountName"].(string); ok && sa != "default" {
-			add("", "ServiceAccount", ns, sa)
-		}
-		if pulls, ok := pod["imagePullSecrets"].([]any); ok {
-			for _, p := range pulls {
-				if m, ok := p.(map[string]any); ok {
-					n, _ := m["name"].(string)
-					add("", "Secret", ns, n)
+		if !optionalOnly {
+			if sa, ok := pod["serviceAccountName"].(string); ok && sa != "default" {
+				add("", "ServiceAccount", ns, sa)
+			}
+			if pulls, ok := pod["imagePullSecrets"].([]any); ok {
+				for _, p := range pulls {
+					if m, ok := p.(map[string]any); ok {
+						n, _ := m["name"].(string)
+						add("", "Secret", ns, n)
+					}
 				}
 			}
 		}
-		walkReferences(pod, ns, add)
+		walkReferences(pod, ns, func(group, kind, nspace, name string, optional bool) {
+			if optionalOnly {
+				if optional && kind == "Secret" {
+					add(group, kind, nspace, name)
+				}
+				return
+			}
+			if optional {
+				return
+			}
+			add(group, kind, nspace, name)
+		})
+	}
+	if optionalOnly {
+		slices.Sort(deps)
+		return slices.Compact(deps)
 	}
 	if obj.GetKind() == "ServiceAccount" {
 		refs, _, _ := unstructured.NestedSlice(obj.Object, "imagePullSecrets")
@@ -378,7 +406,7 @@ func Dependencies(obj *unstructured.Unstructured) []string {
 	slices.Sort(deps)
 	return slices.Compact(deps)
 }
-func walkReferences(v any, ns string, add func(string, string, string, string)) {
+func walkReferences(v any, ns string, add func(string, string, string, string, bool)) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, v := range x {
@@ -401,7 +429,11 @@ func walkReferences(v any, ns string, add func(string, string, string, string)) 
 				}
 				if kind != "" {
 					name, _ := m[key].(string)
-					add("", kind, ns, name)
+					optional := false
+					if k == "secretKeyRef" || k == "secretRef" {
+						optional, _ = m["optional"].(bool)
+					}
+					add("", kind, ns, name, optional)
 				}
 			}
 			walkReferences(v, ns, add)

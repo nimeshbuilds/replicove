@@ -39,7 +39,21 @@ func controlled(obj *unstructured.Unstructured, e *state.Entry, owner string) bo
 }
 func failure(reason, detail string) error { return &planner.Problem{Reason: reason, Detail: detail} }
 
+// apply writes one planned object to the guest.
+//
+// Callers must have passed planCredentialsAllowed first.
+// Callers MUST run PlanCredentialsAllowed (the Reconcile plan re-check)
+// against the stored plan before calling apply(), because apply() does not
+// re-check credentials and has no grant in scope. Production Reconcile runs
+// that check before approval, runtime, namespaces(), follow(), and the apply
+// loop. apply() may call itself on refresh; those recursive calls remain
+// under the caller's re-check. AccessReconciler also calls apply() for
+// ServiceAccount and RBAC objects derived from plan namespace names, never
+// for stored-plan Secrets.
 func (w *Engine) apply(ctx context.Context, conn *target.Connection, st *state.State, desired state.Object, refresh bool) (bool, error) {
+	if w.applyCalls != nil {
+		*w.applyCalls++
+	}
 	e := entry(st, desired.ID)
 	client := resource(conn, desired.APIVersion, desired.Resource, desired.Namespace)
 	live, err := client.Get(ctx, desired.Name, metav1.GetOptions{})

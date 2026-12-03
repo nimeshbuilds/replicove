@@ -26,12 +26,29 @@ type Reader struct {
 	Config    *rest.Config
 	Dynamic   dynamic.Interface
 	Discovery discovery.DiscoveryInterface
+	// testCharts, when set, supplies reconstructed chart objects for tests.
+	testCharts func(context.Context, api.NamespacedName, *api.ReplicationSpec, string) (*state.Package, []*unstructured.Unstructured, error)
 }
 type candidate struct {
 	object             state.Object
 	selected, excluded bool
 	fromChart          bool
+	optional           []string
 }
+
+func optionalSecretOmittedNote(id string) string {
+	parts := strings.SplitN(id, ":", 5)
+	name := id
+	if len(parts) == 5 {
+		if parts[3] != "" {
+			name = parts[3] + "/" + parts[4]
+		} else {
+			name = parts[4]
+		}
+	}
+	return "optional Secret " + name + " was omitted"
+}
+
 type resource struct {
 	gvr        schema.GroupVersionResource
 	kind       string
@@ -107,7 +124,11 @@ func (r *Reader) Capture(ctx context.Context, request *api.ClusterReplica, grant
 		if fromChart {
 			selected = !excluded
 		}
-		if !planner.CredentialAllowed(source, grant, request.Spec.Replication) && !(fromChart && res.kind == "Secret" && request.Spec.Replication.Secrets != "" && request.Spec.Replication.Secrets != "None") {
+		if !planner.CredentialAllowed(source, grant, request.Spec.Replication) {
+			// Chart objects use the same exact-name allow-list as inventory reads.
+			if fromChart {
+				plan.Omitted["not-selected"]++
+			}
 			return nil
 		}
 		if excluded {
@@ -142,7 +163,7 @@ func (r *Reader) Capture(ctx context.Context, request *api.ClusterReplica, grant
 		if fromChart {
 			reason = "helm"
 		}
-		pool[id] = candidate{object: state.Object{SelectionReason: reason, Transformations: diagnostics.Transformations(source, desired), ID: id, APIVersion: desired.GetAPIVersion(), Kind: res.kind, Resource: res.gvr.Resource, SourceNamespace: source.GetNamespace(), SourceName: source.GetName(), SourceUID: string(source.GetUID()), SourceVersion: source.GetResourceVersion(), Namespace: desired.GetNamespace(), Name: desired.GetName(), Desired: desired.Object, Dependencies: planner.Dependencies(desired)}, selected: selected, excluded: excluded, fromChart: fromChart}
+		pool[id] = candidate{object: state.Object{SelectionReason: reason, Transformations: diagnostics.Transformations(source, desired), ID: id, APIVersion: desired.GetAPIVersion(), Kind: res.kind, Resource: res.gvr.Resource, SourceNamespace: source.GetNamespace(), SourceName: source.GetName(), SourceUID: string(source.GetUID()), SourceVersion: source.GetResourceVersion(), Namespace: desired.GetNamespace(), Name: desired.GetName(), Desired: desired.Object, Dependencies: planner.Dependencies(desired)}, selected: selected, excluded: excluded, fromChart: fromChart, optional: planner.OptionalSecretDependencies(desired)}
 		return nil
 	}
 	for _, res := range ordered {
@@ -225,7 +246,11 @@ func (r *Reader) Capture(ctx context.Context, request *api.ClusterReplica, grant
 		}
 	}
 	for _, ref := range request.Spec.Replication.HelmReleases {
-		pkg, objects, err := r.chart(ctx, ref, request.Spec.Replication, scope.GuestVersion)
+		loadChart := r.chart
+		if r.testCharts != nil {
+			loadChart = r.testCharts
+		}
+		pkg, objects, err := loadChart(ctx, ref, request.Spec.Replication, scope.GuestVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -318,7 +343,8 @@ func (r *Reader) Capture(ctx context.Context, request *api.ClusterReplica, grant
 		plan.ExternalDependencies = append(plan.ExternalDependencies, id)
 	}
 	included := map[string]bool{}
-	var include func(string) error
+	optionalNotes := map[string]struct{}{}
+	var include, includeOptional func(string) error
 	include = func(id string) error {
 		if included[id] {
 			return nil
@@ -336,7 +362,26 @@ func (r *Reader) Capture(ctx context.Context, request *api.ClusterReplica, grant
 				return err
 			}
 		}
+		for _, dep := range c.optional {
+			if err := includeOptional(dep); err != nil {
+				return err
+			}
+		}
 		return nil
+	}
+	includeOptional = func(id string) error {
+		if included[id] {
+			return nil
+		}
+		if provided[id] {
+			return nil
+		}
+		c, ok := pool[id]
+		if !ok || c.excluded {
+			optionalNotes[optionalSecretOmittedNote(id)] = struct{}{}
+			return nil
+		}
+		return include(id)
 	}
 	for id, c := range pool {
 		if c.selected {
@@ -344,6 +389,14 @@ func (r *Reader) Capture(ctx context.Context, request *api.ClusterReplica, grant
 				return nil, err
 			}
 		}
+	}
+	if len(optionalNotes) > 0 {
+		notes := make([]string, 0, len(optionalNotes))
+		for n := range optionalNotes {
+			notes = append(notes, n)
+		}
+		slices.Sort(notes)
+		plan.Notes = append(plan.Notes, notes...)
 	}
 	for id := range pool {
 		if !included[id] {

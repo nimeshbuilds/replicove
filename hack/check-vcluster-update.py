@@ -10,6 +10,7 @@ images and retention. Comparison mode renders local archives with
 """
 import argparse
 import copy
+import gzip
 import hashlib
 import io
 import json
@@ -22,8 +23,9 @@ import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES_URL = "https://api.github.com/repos/loft-sh/vcluster/releases/latest"
@@ -39,6 +41,10 @@ OWNER_UID = "report-uid"
 PLACEHOLDER = "<nondeterministic>"
 UNRESOLVED = "unresolved"
 EXIT_INPUT_ERROR = 2
+# Chart archives are tiny (the pinned one is about 80 KiB); these limits only stop decompression bombs.
+MAX_UNPACKED_BYTES = 128 * 1024 * 1024
+MAX_MEMBER_BYTES = 32 * 1024 * 1024
+MAX_MEMBERS = 20000
 EXIT_RENDER_ERROR = 3
 PROFILES = ("lab", "persistent", "chart-defaults")
 DEFAULT_PROFILES = ("lab", "persistent")
@@ -85,9 +91,24 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def read_input(path, what):
+    """Read an input file; any OS or decoding problem is a refused input, never a traceback."""
+    try:
+        return Path(path).read_bytes()
+    except OSError as err:
+        raise InputError(f"cannot read {what} {Path(path).name}: {err.strerror or type(err).__name__}") from None
+
+
+def read_text_input(path, what):
+    try:
+        return read_input(path, what).decode("utf-8")
+    except UnicodeDecodeError:
+        raise InputError(f"{what} {Path(path).name} is not valid UTF-8") from None
+
+
 def read_pins(root=ROOT):
     root = Path(root)
-    catalog = (root / "internal/catalog/catalog.go").read_text()
+    catalog = read_text_input(root / "internal/catalog/catalog.go", "catalog source")
 
     def const(name):
         match = re.search(r'\b%s\s*=\s*"([^"]*)"' % name, catalog)
@@ -95,7 +116,7 @@ def read_pins(root=ROOT):
             raise InputError(f"internal/catalog/catalog.go has no {name} constant")
         return match.group(1)
 
-    fetch = (root / "hack/fetch-chart.sh").read_text()
+    fetch = read_text_input(root / "hack/fetch-chart.sh", "chart pin script")
     match = re.search(r"^expected=([0-9a-f]{64})\s*$", fetch, re.M)
     if not match:
         raise InputError("hack/fetch-chart.sh has no expected= SHA-256 pin")
@@ -136,47 +157,111 @@ def catalog_values(pins, profile, chart_version):
     }
 
 
-def load_chart(path):
-    """Read a chart archive in memory. Nothing is extracted to disk."""
-    path = Path(path)
+def _unpack(data, name):
+    """Return {member name: bytes} for the regular files of a gzip-compressed tar, or raise InputError.
+
+    The whole gzip stream is decompressed first, so its CRC and length are verified (tarfile's own
+    "r:gz" mode stops at the tar end marker and never checks them). The tar must then end in zero
+    padding only, because tarfile treats a corrupt header after the first member as the end of the
+    archive and would silently return a partial chart.
+    """
     try:
-        data = path.read_bytes()
-    except OSError as err:
-        raise InputError(f"cannot read chart archive {path.name}: {err.strerror}") from None
-    try:
-        tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
-    except (tarfile.TarError, OSError):
-        raise InputError(f"{path.name} is not a gzip-compressed chart archive") from None
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as stream:
+            raw = stream.read(MAX_UNPACKED_BYTES + 1)
+    except (OSError, EOFError, zlib.error, ValueError) as err:
+        raise InputError(f"{name} is not a valid gzip-compressed chart archive: {type(err).__name__}") from None
+    if len(raw) > MAX_UNPACKED_BYTES:
+        raise InputError(f"{name} unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MiB")
     files = {}
-    with tar:
-        for member in tar.getmembers():
-            if member.isfile():
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+            members = tar.getmembers()
+            if raw[tar.offset:].strip(b"\0"):
+                raise InputError(f"{name} contains a corrupt or truncated tar header")
+            if len(members) > MAX_MEMBERS:
+                raise InputError(f"{name} has more than {MAX_MEMBERS} entries")
+            for member in members:
+                if not member.isfile():
+                    continue  # directories and links are never extracted
+                label = _member_label(name, member.name)
+                if member.size > MAX_MEMBER_BYTES:
+                    raise InputError(f"{name}: {label} is larger than {MAX_MEMBER_BYTES // (1024 * 1024)} MiB")
+                if member.offset_data + member.size > len(raw):
+                    raise InputError(f"{name}: {label} is truncated")
+                if member.name in files:
+                    raise InputError(f"{name}: duplicate entry {label}")
                 files[member.name] = tar.extractfile(member).read()
-    roots = sorted({name.split("/", 1)[0] for name in files if "/" in name})
+    except InputError:
+        raise
+    except (tarfile.TarError, OSError, EOFError, ValueError, UnicodeError) as err:
+        raise InputError(f"{name} is not a valid tar archive: {type(err).__name__}") from None
+    return files
+
+
+def _member_label(archive, member_name):
+    """Validate an archive member path (nothing is extracted, but names reach error text and the report)."""
+    safe = ascii(member_name)
+    try:
+        member_name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InputError(f"{archive}: entry name {safe} is not valid UTF-8") from None
+    parts = PurePosixPath(member_name).parts
+    if (not member_name or member_name.startswith("/") or ".." in parts or "\\" in member_name
+            or any(ord(c) < 32 or ord(c) == 127 for c in member_name)):
+        raise InputError(f"{archive}: unsafe entry name {safe}")
+    return safe
+
+
+def _mapping(value, label):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise InputError(f"{label} must be a YAML mapping")
+    return value
+
+
+def load_chart(path):
+    """Read a chart archive in memory. Nothing is extracted to disk. Every failure is an InputError."""
+    path = Path(path)
+    data = read_input(path, "chart archive")
+    name = path.name
+    files = _unpack(data, name)
+    roots = sorted({member.split("/", 1)[0] for member in files if "/" in member})
     roots = [r for r in roots if f"{r}/Chart.yaml" in files]
     if len(roots) != 1:
-        raise InputError(f"{path.name} must contain exactly one top-level chart directory")
+        raise InputError(f"{name} must contain exactly one top-level chart directory")
     top = roots[0]
-    chart_yaml = yaml_load(files[f"{top}/Chart.yaml"], f"{path.name}:Chart.yaml") or {}
+    chart_yaml = _mapping(yaml_load(files[f"{top}/Chart.yaml"], f"{name}:Chart.yaml"), f"{name}:Chart.yaml")
+    if not chart_yaml.get("version"):
+        raise InputError(f"{name}:Chart.yaml has no version")
     values_raw = files.get(f"{top}/values.yaml", b"")
+    values = _mapping(yaml_load(values_raw, f"{name}:values.yaml"), f"{name}:values.yaml")
     schema_raw = files.get(f"{top}/values.schema.json")
+    schema = None
+    if schema_raw is not None:
+        try:
+            schema = json.loads(schema_raw)
+        except (ValueError, RecursionError) as err:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+            raise InputError(f"cannot parse {name}:values.schema.json: {type(err).__name__}") from None
+        if not isinstance(schema, dict):
+            raise InputError(f"{name}:values.schema.json must be a JSON object")
     templates = {}
     subcharts = set()
-    for name, content in files.items():
-        relative = name[len(top) + 1:]
+    for member, content in files.items():
+        relative = member[len(top) + 1:]
         if relative.startswith("templates/"):
             templates[relative] = content.decode("utf-8", "replace")
         elif relative.startswith("charts/"):
             subcharts.add(relative.split("/")[1])
     return {
-        "file": path.name,
+        "file": name,
         "sha256": sha256_bytes(data),
         "name": str(chart_yaml.get("name", "")),
         "version": str(chart_yaml.get("version", "")),
         "appVersion": str(chart_yaml.get("appVersion", "")),
-        "values": yaml_load(values_raw, f"{path.name}:values.yaml") or {},
+        "values": values,
         "valuesSha256": sha256_bytes(values_raw),
-        "schema": json.loads(schema_raw) if schema_raw is not None else None,
+        "schema": schema,
         "schemaSha256": sha256_bytes(schema_raw) if schema_raw is not None else None,
         "templates": templates,
         "subcharts": sorted(subcharts),
@@ -187,8 +272,9 @@ def yaml_load(raw, label):
     import yaml
     try:
         return yaml.safe_load(raw)
-    except yaml.YAMLError as err:
-        raise InputError(f"cannot parse {label}: {err}") from None
+    except Exception as err:  # YAMLError, plus ValueError/OverflowError/RecursionError from constructors
+        detail = " ".join(str(err).split())[:200] if isinstance(err, yaml.YAMLError) else type(err).__name__
+        raise InputError(f"cannot parse {label}: {detail}") from None
 
 
 def check_pinned_archive(path, pins, is_default):
@@ -197,7 +283,7 @@ def check_pinned_archive(path, pins, is_default):
         if is_default:
             raise InputError(f"pinned chart .cache/{Path(path).name} is missing; run ./hack/fetch-chart.sh first")
         raise InputError(f"pinned chart {Path(path).name} does not exist")
-    actual = sha256_bytes(Path(path).read_bytes())
+    actual = sha256_bytes(read_input(path, "pinned chart"))
     expected = pins["fetchChartSHA256"]
     if actual != expected:
         if is_default:
@@ -292,8 +378,9 @@ def parse_manifest(text):
         source = re.search(r"^# Source: (.+)$", document, re.M)
         try:
             obj = yaml.safe_load(document)
-        except yaml.YAMLError as err:
-            raise InputError(f"rendered manifest is not valid YAML: {err}") from None
+        except Exception as err:  # YAMLError and constructor errors: helm output we cannot read is a refused input
+            detail = " ".join(str(err).split())[:200] if isinstance(err, yaml.YAMLError) else type(err).__name__
+            raise InputError(f"rendered manifest is not valid YAML: {detail}") from None
         if obj is None:
             continue
         if not isinstance(obj, dict):
@@ -303,7 +390,8 @@ def parse_manifest(text):
 
 
 def object_id(obj):
-    metadata = obj.get("metadata") or {}
+    metadata = obj.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
     namespace = metadata.get("namespace")
     name = str(metadata.get("name", ""))
     kind = str(obj.get("kind", ""))
@@ -388,7 +476,8 @@ def flatten_schema(schema):
         return {}
     definitions = {}
     for key in ("$defs", "definitions"):
-        for name, node in (schema.get(key) or {}).items():
+        table = schema.get(key)
+        for name, node in (table.items() if isinstance(table, dict) else ()):
             definitions[f"#/{key}/{name}"] = node
     out = {}
 
@@ -420,14 +509,16 @@ def flatten_schema(schema):
             return
         if path and record:
             out.setdefault(path, {}).update(describe(resolved))
-        for key, child in sorted((resolved.get("properties") or {}).items()):
-            walk(child, f"{path}.{key}" if path else key, stack, True)
+        properties = resolved.get("properties")
+        for key, child in sorted(properties.items(), key=lambda kv: str(kv[0])) if isinstance(properties, dict) else ():
+            walk(child, f"{path}.{key}" if path else str(key), stack, True)
         if isinstance(resolved.get("items"), dict):
             walk(resolved["items"], f"{path}[]", stack, True)
         if isinstance(resolved.get("additionalProperties"), dict):
             walk(resolved["additionalProperties"], f"{path}.*" if path else "*", stack, True)
         for combinator in ("allOf", "anyOf", "oneOf"):
-            for sub in resolved.get(combinator) or []:
+            options = resolved.get(combinator)
+            for sub in options if isinstance(options, list) else ():
                 walk(sub, path, stack, False)
 
     walk(schema, "", (), True)
@@ -783,11 +874,11 @@ def summarize(report):
 
 
 def dump_json(report):
-    return json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    return json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n"
 
 
 def _code(value):
-    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
     text = text.replace("\n", " ").replace("|", "\\|")
     return f"`{text}`" if "`" not in text else text
 
@@ -988,6 +1079,12 @@ def parser():
 
 
 def compare(args, root=ROOT, resolver=resolve_digest):
+    """Load every input, render, build both report texts, and only then write the output directory.
+
+    A refused input (InputError) exits 2 before the output directory exists. If this call created the
+    output directory, a later failure removes it again; reports are written through temporary files and
+    renamed into place, so a reader never sees a partial report.
+    """
     root = Path(root)
     if args.values and args.profile:
         raise InputError("--values and --profile are mutually exclusive")
@@ -1002,11 +1099,11 @@ def compare(args, root=ROOT, resolver=resolve_digest):
     candidate = load_chart(args.candidate_chart)
 
     if args.values:
-        custom = yaml_load(Path(args.values).read_bytes(), Path(args.values).name) or {}
+        values_raw = read_input(args.values, "values file")
+        custom = _mapping(yaml_load(values_raw, Path(args.values).name), f"values file {Path(args.values).name}")
         profiles = ("custom",)
         value_sets = {"custom": custom}
-        values_source = {"source": "file", "file": Path(args.values).name,
-                         "sha256": sha256_bytes(Path(args.values).read_bytes())}
+        values_source = {"source": "file", "file": Path(args.values).name, "sha256": sha256_bytes(values_raw)}
     else:
         profiles = tuple(dict.fromkeys(args.profile or DEFAULT_PROFILES))
         value_sets = {p: catalog_values(pins, p, pins["chartVersion"]) for p in profiles}
@@ -1015,47 +1112,82 @@ def compare(args, root=ROOT, resolver=resolve_digest):
 
     helm = find_helm(args.helm, root)
     output = Path(args.output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    scratch = output / SCRATCH_NAME
-    if scratch.exists():
-        raise InputError(f"{scratch} already exists; remove it or choose another --output-dir")
-    scratch.mkdir()
+    created = []
     try:
-        version_text = helm_version(helm, scratch)
-        renders = {}
-        for profile in profiles:
-            renders[profile] = {}
-            for side, chart, path in (("pinned", pinned, pinned_path), ("candidate", candidate, Path(args.candidate_chart))):
-                if profile == "custom":
-                    values = value_sets["custom"]
-                else:
-                    values = catalog_values(pins, profile, chart["version"])
-                outcomes = [render(helm, path, values, args.kube_version, scratch, f"{profile}-{side}-{i}") for i in (1, 2)]
-                errors = [e for _, e in outcomes if e]
-                renders[profile][side] = errors[0] if errors else [m for m, _ in outcomes]
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        for directory in reversed([output, *output.parents]):
+            if not directory.exists():
+                directory.mkdir()
+                created.append(directory)
+    except OSError as err:
+        _remove_created(created)
+        raise InputError(f"cannot create output directory {output.name}: {err.strerror or type(err).__name__}") from None
+    scratch = output / SCRATCH_NAME
+    try:
+        if scratch.exists():
+            raise InputError(f"{scratch} already exists; remove it or choose another --output-dir")
+        try:
+            scratch.mkdir()
+        except OSError as err:
+            raise InputError(f"cannot write to output directory {output.name}: {err.strerror or type(err).__name__}") from None
+        try:
+            version_text = helm_version(helm, scratch)
+            renders = {}
+            for profile in profiles:
+                renders[profile] = {}
+                for side, chart, path in (("pinned", pinned, pinned_path), ("candidate", candidate, Path(args.candidate_chart))):
+                    if profile == "custom":
+                        values = value_sets["custom"]
+                    else:
+                        values = catalog_values(pins, profile, chart["version"])
+                    outcomes = [render(helm, path, values, args.kube_version, scratch, f"{profile}-{side}-{i}") for i in (1, 2)]
+                    errors = [e for _, e in outcomes if e]
+                    renders[profile][side] = errors[0] if errors else [m for m, _ in outcomes]
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
-    digests = {}
-    if args.resolve_digests:
-        references = set()
-        for sides in renders.values():
-            for outcome in sides.values():
-                if not isinstance(outcome, str):
-                    references |= set(image_usage(index_objects(parse_manifest(outcome[0]))))
-        digests = resolve_all(references, resolver)
-    report = build_report(pinned, candidate, renders, kube_version=args.kube_version, profiles=profiles,
-                          values_source=values_source, value_sets=value_sets, helm_version_text=version_text,
-                          pin_check={"matchesRepositoryPin": matches, "defaultPath": is_default},
-                          digests=digests, digest_mode="registry-head" if args.resolve_digests else "offline")
-    if args.format in ("json", "both"):
-        (output / REPORT_JSON).write_text(dump_json(report), encoding="utf-8", newline="\n")
-    if args.format in ("markdown", "both"):
-        (output / REPORT_MARKDOWN).write_text(render_markdown(report), encoding="utf-8", newline="\n")
-    print(json.dumps({"report": [name for name, fmt in ((REPORT_JSON, "json"), (REPORT_MARKDOWN, "markdown"))
-                                 if args.format in (fmt, "both")],
-                      "summary": report["summary"]}, indent=2, sort_keys=True))
+        digests = {}
+        if args.resolve_digests:
+            references = set()
+            for sides in renders.values():
+                for outcome in sides.values():
+                    if not isinstance(outcome, str):
+                        references |= set(image_usage(index_objects(parse_manifest(outcome[0]))))
+            digests = resolve_all(references, resolver)
+        report = build_report(pinned, candidate, renders, kube_version=args.kube_version, profiles=profiles,
+                              values_source=values_source, value_sets=value_sets, helm_version_text=version_text,
+                              pin_check={"matchesRepositoryPin": matches, "defaultPath": is_default},
+                              digests=digests, digest_mode="registry-head" if args.resolve_digests else "offline")
+        texts = {}
+        if args.format in ("json", "both"):
+            texts[REPORT_JSON] = dump_json(report)
+        if args.format in ("markdown", "both"):
+            texts[REPORT_MARKDOWN] = render_markdown(report)
+        _write_atomically(output, texts)
+    except BaseException:
+        _remove_created(created)
+        raise
+    print(json.dumps({"report": sorted(texts), "summary": report["summary"]}, indent=2, sort_keys=True))
     return EXIT_RENDER_ERROR if report["renderErrors"] else 0
+
+
+def _remove_created(created):
+    for directory in reversed(created):  # only directories this run created, innermost first
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _write_atomically(output, texts):
+    staged = []
+    try:
+        for name, text in texts.items():
+            temporary = output / f".{name}.tmp"
+            temporary.write_text(text, encoding="utf-8", newline="\n")
+            staged.append((temporary, output / name))
+        for temporary, final in staged:
+            os.replace(temporary, final)
+    except OSError as err:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+        raise InputError(f"cannot write report to {output.name}: {err.strerror or type(err).__name__}") from None
 
 
 def main(argv=None, root=ROOT):
@@ -1067,6 +1199,10 @@ def main(argv=None, root=ROOT):
         return compare(args, root)
     except InputError as err:
         print(f"error: {err}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except Exception as err:  # backstop: input with an unexpected shape must still be a refusal, not a traceback
+        print(f"error: could not process the inputs ({type(err).__name__}: {' '.join(str(err).split())[:200]})",
+              file=sys.stderr)
         return EXIT_INPUT_ERROR
 
 

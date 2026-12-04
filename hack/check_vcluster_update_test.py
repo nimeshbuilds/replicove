@@ -47,22 +47,37 @@ def tearDownModule():
         _patches.pop().stop()
 
 
-def build_chart(name, destination, chart_yaml=None):
-    """Deterministic .tgz of a fixture chart directory (fixed mtimes and owners)."""
+def chart_tar(name, chart_yaml=None, overrides=None):
+    """Deterministic tar of a fixture chart (fixed mtimes and owners). overrides maps a chart-relative
+    path to bytes, or to None to drop the file."""
     source = FIXTURES / "charts" / name
+    files = {p.relative_to(source).as_posix(): p.read_bytes() for p in sorted(source.rglob("*")) if p.is_file()}
+    if chart_yaml is not None:
+        files["Chart.yaml"] = chart_yaml.encode()
+    for relative, data in (overrides or {}).items():
+        if data is None:
+            files.pop(relative, None)
+        else:
+            files[relative] = data
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        for path in sorted(p for p in source.rglob("*") if p.is_file()):
-            data = path.read_bytes()
-            relative = path.relative_to(source).as_posix()
-            if relative == "Chart.yaml" and chart_yaml is not None:
-                data = chart_yaml.encode()
+        for relative in sorted(files):
             info = tarfile.TarInfo("vcluster/" + relative)
-            info.size, info.mtime, info.mode = len(data), 0, 0o644
-            tar.addfile(info, io.BytesIO(data))
+            info.size, info.mtime, info.mode = len(files[relative]), 0, 0o644
+            tar.addfile(info, io.BytesIO(files[relative]))
+    return buffer.getvalue()
+
+
+def gzip_bytes(raw):
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0, filename="") as gz:
+        gz.write(raw)
+    return out.getvalue()
+
+
+def build_chart(name, destination, chart_yaml=None, overrides=None):
     archive = Path(destination) / f"{name}.tgz"
-    with open(archive, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
-        gz.write(buffer.getvalue())
+    archive.write_bytes(gzip_bytes(chart_tar(name, chart_yaml, overrides)))
     return archive
 
 
@@ -533,6 +548,339 @@ class NoWritesOutsideOutput(FakeRoot):
         report = json.loads((output / cvu.REPORT_JSON).read_text())
         self.assertEqual(report["inputs"]["pinned"]["matchesRepositoryPin"], True)
         self.assertEqual(report["inputs"]["pinned"]["defaultPath"], True)
+
+
+FAKE_HELM = """#!/bin/sh
+case "$1" in
+  version) echo "fake-helm v0.0.0" ;;
+  template) %s ;;
+esac
+"""
+
+
+def fake_helm(directory, emit):
+    """A stand-in `helm` so render-path tests need no real helm. emit is a shell command for `template`."""
+    path = Path(directory) / "fake-helm"
+    path.write_text(FAKE_HELM % emit)
+    path.chmod(0o755)
+    return str(path)
+
+
+def sweep_offsets(size):
+    """A fixed, random-free set of byte offsets: the head, the tail, and every 7th byte between."""
+    return sorted(set(range(0, 32)) | set(range(size - 32, size)) | set(range(0, size, 7)))
+
+
+class CorruptInputs(FakeRoot):
+    """F-1: a corrupt archive on either --pinned-chart or --candidate-chart is a refused input.
+
+    Every case asserts the same contract: exit 2, a one-line `error:` message (never a traceback and
+    never the catch-all backstop, which would hide an unguarded site), empty stdout, and no output
+    directory. These tests need no helm: a corrupt archive is refused before helm is looked up.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.good = build_chart("base", self.tmp)
+        self.root = self.make_root(self.good.read_bytes(), version="0.1.0")
+        self.output = self.tmp / "nested" / "out"
+
+    def run_cli(self, side, archive, extra=()):
+        other = str(self.good)
+        flags = (["--pinned-chart", str(archive), "--candidate-chart", other] if side == "pinned"
+                 else ["--pinned-chart", other, "--candidate-chart", str(archive)])
+        return self.run_main([*flags, "--output-dir", str(self.output), *extra], self.root)
+
+    def assert_refused(self, result, label=""):
+        code, stdout, stderr = result
+        self.assertEqual(code, cvu.EXIT_INPUT_ERROR, f"{label}: {stderr!r}")
+        self.assertEqual(stdout, "", label)
+        self.assertTrue(stderr.startswith("error: "), f"{label}: {stderr!r}")
+        self.assertEqual(stderr.count("\n"), 1, f"{label}: {stderr!r}")
+        self.assertNotIn("Traceback", stderr, label)
+        self.assertNotIn("could not process the inputs", stderr, f"{label}: unguarded site: {stderr!r}")
+        self.assertFalse(self.output.exists(), label)
+        self.assertFalse(self.output.parent.exists(), label)
+
+    def corrupt(self, name, data):
+        path = self.tmp / name
+        path.write_bytes(data)
+        return path
+
+    def each_side(self):
+        return ("pinned", "candidate")
+
+    def test_truncated_archive(self):
+        raw = self.good.read_bytes()
+        for side in self.each_side():
+            for keep in (0, 1, 10, len(raw) // 2, len(raw) - 8, len(raw) - 1):
+                with self.subTest(side=side, kept=keep):
+                    self.assert_refused(self.run_cli(side, self.corrupt("t.tgz", raw[:keep])), f"{side}:{keep}")
+
+    def test_not_an_archive(self):
+        for side in self.each_side():
+            for name, data in (("text", b"not a chart\n"), ("empty", b""), ("junk-after-gzip", self.good.read_bytes() + b"junk")):
+                with self.subTest(side=side, case=name):
+                    self.assert_refused(self.run_cli(side, self.corrupt("t.tgz", data)), f"{side}:{name}")
+
+    def test_missing_and_unreadable_paths(self):
+        for side in self.each_side():
+            with self.subTest(side=side, case="missing"):
+                self.assert_refused(self.run_cli(side, self.tmp / "absent.tgz"), side)
+            with self.subTest(side=side, case="directory"):
+                self.assert_refused(self.run_cli(side, self.tmp), side)
+
+    def test_byte_flipped_tar_inside_a_valid_gzip(self):
+        """The gzip CRC is valid, so only the tar checks can notice. tarfile alone would drop the rest silently."""
+        raw = chart_tar("base")
+        members = tarfile.open(fileobj=io.BytesIO(raw)).getmembers()
+        checksum_field = 148
+        cases = {"first-header": members[0].offset + checksum_field,
+                 "later-header": members[3].offset + checksum_field,
+                 "last-header": members[-1].offset + checksum_field}
+        for side in self.each_side():
+            for label, offset in cases.items():
+                flipped = bytearray(raw)
+                flipped[offset] ^= 0x01
+                with self.subTest(side=side, case=label):
+                    self.assert_refused(self.run_cli(side, self.corrupt("t.tgz", gzip_bytes(bytes(flipped)))), f"{side}:{label}")
+        with self.subTest(case="tar cut inside a member"):
+            cut = raw[:members[1].offset_data + 3]
+            self.assert_refused(self.run_cli("candidate", self.corrupt("t.tgz", gzip_bytes(cut))), "cut")
+
+    def test_gzip_crc_is_enforced(self):
+        """A flip that leaves the deflate stream decodable is caught by the CRC, not by luck in a later parser."""
+        data = bytearray(self.good.read_bytes())
+        data[-6] ^= 0x01  # CRC32 field of the gzip trailer
+        for side in self.each_side():
+            self.assert_refused(self.run_cli(side, self.corrupt("t.tgz", bytes(data))), side)
+
+    def test_bad_schema_json(self):
+        for label, schema in (("syntax", b'{"properties": {"a": '), ("flipped", b'{"properties" {}}'),
+                              ("not-utf8", b'{"a": "\xff\xfe"}'), ("array", b"[1, 2]"), ("scalar", b"7"),
+                              ("deep", b"[" * 100000 + b"]" * 100000)):
+            archive = self.corrupt("t.tgz", gzip_bytes(chart_tar("base", overrides={"values.schema.json": schema})))
+            for side in self.each_side():
+                with self.subTest(side=side, case=label):
+                    self.assert_refused(self.run_cli(side, archive), f"{side}:{label}")
+
+    def test_bad_yaml_and_chart_metadata(self):
+        cases = {
+            "chart-yaml-syntax": {"Chart.yaml": b"version: [unclosed\n"},
+            "chart-yaml-scalar": {"Chart.yaml": b"just a string\n"},
+            "chart-yaml-list": {"Chart.yaml": b"- a\n- b\n"},
+            "chart-yaml-no-version": {"Chart.yaml": b"name: vcluster\n"},
+            "chart-yaml-not-utf8": {"Chart.yaml": b"version: \xff\xfe\n"},
+            "values-syntax": {"values.yaml": b"a: [1, 2\n"},
+            "values-list": {"values.yaml": b"- 1\n"},
+            "values-bad-timestamp": {"values.yaml": b"a: 2024-13-45\n"},
+            "values-unsafe-tag": {"values.yaml": b"a: !!python/object/apply:os.system ['true']\n"},
+        }
+        for label, overrides in cases.items():
+            archive = self.corrupt("t.tgz", gzip_bytes(chart_tar("base", overrides=overrides)))
+            for side in self.each_side():
+                with self.subTest(side=side, case=label):
+                    self.assert_refused(self.run_cli(side, archive), f"{side}:{label}")
+
+    def test_unusable_layouts_and_member_names(self):
+        def named(entries, size_hint=None):
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w") as tar:
+                for name, data in entries:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            return gzip_bytes(buffer.getvalue())
+
+        chart = b"version: 1.0.0\n"
+        cases = {
+            "no-chart-yaml": named([("vcluster/values.yaml", b"a: 1\n")]),
+            "two-charts": named([("a/Chart.yaml", chart), ("b/Chart.yaml", chart)]),
+            "parent-traversal": named([("vcluster/Chart.yaml", chart), ("vcluster/../../evil", b"x")]),
+            "absolute-path": named([("vcluster/Chart.yaml", chart), ("/etc/evil", b"x")]),
+            "backslash": named([("vcluster/Chart.yaml", chart), ("vcluster\\evil", b"x")]),
+            "control-character": named([("vcluster/Chart.yaml", chart), ("vcluster/a\x07b", b"x")]),
+            "not-utf8-name": named([("vcluster/Chart.yaml", chart), ("vcluster/\udcff", b"x")]),
+            "duplicate-entry": named([("vcluster/Chart.yaml", chart), ("vcluster/Chart.yaml", b"version: 2.0.0\n")]),
+        }
+        for label, data in cases.items():
+            archive = self.corrupt("t.tgz", data)
+            for side in self.each_side():
+                with self.subTest(side=side, case=label):
+                    self.assert_refused(self.run_cli(side, archive), f"{side}:{label}")
+
+    def test_oversized_archive_is_refused(self):
+        archive = self.corrupt("t.tgz", gzip_bytes(chart_tar("base", overrides={"templates/big.yaml": b"#" * 4096})))
+        for limit in ("MAX_UNPACKED_BYTES", "MAX_MEMBER_BYTES", "MAX_MEMBERS"):
+            with mock.patch.object(cvu, limit, 2048 if limit != "MAX_MEMBERS" else 3):
+                for side in self.each_side():
+                    with self.subTest(side=side, limit=limit):
+                        self.assert_refused(self.run_cli(side, archive), f"{side}:{limit}")
+
+    def test_unreadable_values_file_and_pins(self):
+        self.assert_refused(self.run_main(["--candidate-chart", str(self.good), "--pinned-chart", str(self.good),
+                                           "--output-dir", str(self.output), "--values", str(self.tmp / "none.yaml")], self.root),
+                            "values file missing")
+        bad = self.tmp / "values.yaml"
+        bad.write_bytes(b"- not\n- a mapping\n")
+        self.assert_refused(self.run_main(["--candidate-chart", str(self.good), "--pinned-chart", str(self.good),
+                                           "--output-dir", str(self.output), "--values", str(bad)], self.root),
+                            "values file list")
+        (self.root / "internal/catalog/catalog.go").write_bytes(b"\xff\xfe")
+        self.assert_refused(self.run_cli("candidate", self.good), "catalog source not UTF-8")
+
+    SAME = ("name", "version", "appVersion", "values", "schema", "templates", "subcharts", "valuesSha256", "schemaSha256")
+
+    def flipped(self, original, offset, mask):
+        data = bytearray(original)
+        data[offset] ^= mask
+        return self.corrupt("t.tgz", bytes(data))
+
+    def test_exhaustive_byte_flip_load_is_refused_or_identical(self):
+        """Every byte of the fixture archive, two fixed masks, straight through load_chart (helm-free, ~2.7k flips).
+
+        A flip must raise InputError. The only other acceptable outcome is a flip that changes no chart
+        content (gzip flag, mtime, xfl, OS and padding bits that neither the CRC nor the tar covers); the
+        loaded chart must then equal the unflipped one exactly. Anything else, including any other
+        exception type, fails.
+        """
+        original = self.good.read_bytes()
+        reference = cvu.load_chart(self.good)
+        refused = survivors = 0
+        for offset in range(len(original)):
+            for mask in (0x01, 0xFF):
+                path = self.flipped(original, offset, mask)
+                try:
+                    loaded = cvu.load_chart(path)
+                except cvu.InputError:
+                    refused += 1
+                    continue
+                survivors += 1
+                for key in self.SAME:
+                    self.assertEqual(loaded[key], reference[key], (offset, mask, key))
+        self.assertEqual(refused + survivors, len(original) * 2)
+        self.assertGreater(refused, survivors * 50)
+
+    def test_byte_flip_sweep_through_the_command_line(self):
+        """Fixed offsets (sweep_offsets: head, tail, every 7th byte), two fixed masks, both archive options.
+
+        No randomness, no helm, no network. For a flip that load_chart refuses, the command must exit 2
+        with empty stdout, a single `error:` line (not the catch-all backstop) and no output directory.
+        A flip that leaves the chart content identical is skipped here, because only a run with helm can
+        complete (the exhaustive test above proves its content is identical). On the pinned side such a
+        survivor is still refused, as an archive that claims the repository's pinned version but is not
+        the pinned file, so it is asserted too. (--pinned-chart PATH skips the checksum comparison only
+        when the archive declares another version; a flipped copy of the pinned chart never does.)
+        """
+        original = self.good.read_bytes()
+        failures, refused, impostors = [], 0, 0
+        for offset in sweep_offsets(len(original)):
+            for mask in (0x01, 0xFF):
+                path = self.flipped(original, offset, mask)
+                try:
+                    cvu.load_chart(path)
+                    loads = True
+                except cvu.InputError:
+                    loads = False
+                for side in self.each_side():
+                    if loads and side == "candidate":
+                        continue
+                    code, stdout, stderr = self.run_cli(side, path)
+                    ok = (code == cvu.EXIT_INPUT_ERROR and stdout == "" and stderr.startswith("error: ")
+                          and stderr.count("\n") == 1 and "Traceback" not in stderr
+                          and "could not process" not in stderr
+                          and (not loads or "claims pinned version" in stderr)
+                          and not self.output.exists() and not self.output.parent.exists())
+                    refused += ok and not loads
+                    impostors += ok and loads
+                    if not ok:
+                        failures.append((side, offset, mask, code, stderr[:120]))
+        self.assertEqual(failures, [])
+        self.assertGreaterEqual(refused, 900)
+        self.assertGreaterEqual(impostors, 1)
+
+    def test_sweep_offsets_are_fixed(self):
+        offsets = sweep_offsets(2000)
+        self.assertEqual(offsets, sweep_offsets(2000))
+        self.assertEqual((offsets[0], offsets[-1], len(offsets)), (0, 1999, 341))
+
+
+class RenderPathRefusals(FakeRoot):
+    """Refusals and failures after loading, using a fake helm so no real helm is needed."""
+
+    def setUp(self):
+        super().setUp()
+        self.good = build_chart("base", self.tmp)
+        self.root = self.make_root(self.good.read_bytes(), version="0.1.0")
+        self.output = self.tmp / "nested" / "out"
+
+    def cli(self, helm, extra=()):
+        return self.run_main(["--pinned-chart", str(self.good), "--candidate-chart", str(self.good),
+                              "--output-dir", str(self.output), "--helm", helm, *extra], self.root)
+
+    def test_rendered_manifest_that_is_not_yaml_is_refused(self):
+        for label, emit in (("syntax", "printf 'a: [unclosed\\n'"), ("scalar document", "printf -- '---\\njust text\\n'"),
+                            ("bad timestamp", "printf 'kind: X\\nmetadata:\\n  name: a\\n  t: 2024-13-45\\n'")):
+            with self.subTest(case=label):
+                code, stdout, stderr = self.cli(fake_helm(self.tmp, emit))
+                self.assertEqual((code, stdout), (cvu.EXIT_INPUT_ERROR, ""), stderr)
+                self.assertTrue(stderr.startswith("error: rendered manifest"), stderr)
+                self.assertNotIn("could not process", stderr)
+                self.assertFalse(self.output.parent.exists())
+
+    def test_existing_output_directory_is_left_empty_after_a_refusal(self):
+        self.output.mkdir(parents=True)
+        (self.output / "keep.txt").write_text("keep\n")
+        before = snapshot(self.output)
+        code, stdout, _ = self.cli(fake_helm(self.tmp, "printf 'a: [unclosed\\n'"))
+        self.assertEqual((code, stdout), (cvu.EXIT_INPUT_ERROR, ""))
+        self.assertEqual(snapshot(self.output), before)
+
+    def test_helm_stand_in_produces_the_report_end_to_end(self):
+        helm = fake_helm(self.tmp, f"cat {FIXTURES / 'rendered' / 'base.yaml'}")
+        code, stdout, stderr = self.cli(helm)
+        self.assertEqual((code, stderr), (0, ""), stderr)
+        self.assertTrue(json.loads(stdout)["summary"]["noChange"])
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()), [cvu.REPORT_JSON, cvu.REPORT_MARKDOWN])
+
+    def test_failed_write_leaves_no_partial_output(self):
+        helm = fake_helm(self.tmp, f"cat {FIXTURES / 'rendered' / 'base.yaml'}")
+        with mock.patch.object(cvu.os, "replace", side_effect=OSError(28, "No space left on device")):
+            code, stdout, stderr = self.cli(helm)
+        self.assertEqual((code, stdout), (cvu.EXIT_INPUT_ERROR, ""))
+        self.assertIn("cannot write report", stderr)
+        self.assertFalse(self.output.parent.exists())
+        self.output.mkdir(parents=True)
+        with mock.patch.object(cvu.os, "replace", side_effect=OSError(28, "No space left on device")):
+            code, _, _ = self.cli(helm)
+        self.assertEqual(code, cvu.EXIT_INPUT_ERROR)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_report_text_is_built_before_any_file_is_written(self):
+        helm = fake_helm(self.tmp, f"cat {FIXTURES / 'rendered' / 'base.yaml'}")
+        with mock.patch.object(cvu, "render_markdown", side_effect=ValueError("boom")):
+            code, stdout, stderr = self.cli(helm)
+        self.assertEqual((code, stdout), (cvu.EXIT_INPUT_ERROR, ""))
+        self.assertIn("could not process the inputs (ValueError: boom)", stderr)
+        self.assertFalse(self.output.parent.exists())
+
+    def test_unwritable_output_location_is_refused(self):
+        blocker = self.tmp / "blocker"
+        blocker.write_text("a file, not a directory\n")
+        self.output = blocker / "out"
+        code, stdout, stderr = self.cli(fake_helm(self.tmp, "true"))
+        self.assertEqual((code, stdout), (cvu.EXIT_INPUT_ERROR, ""))
+        self.assertTrue(stderr.startswith("error: cannot create output directory"), stderr)
+        self.assertEqual(blocker.read_text(), "a file, not a directory\n")
+
+    def test_mapping_dates_in_values_do_not_break_the_report(self):
+        archive = build_chart("rbac-added", self.tmp, overrides={"values.yaml": b"released: 2026-12-04\n"})
+        helm = fake_helm(self.tmp, f"cat {FIXTURES / 'rendered' / 'base.yaml'}")
+        code, _, stderr = self.run_main(["--pinned-chart", str(self.good), "--candidate-chart", str(archive),
+                                         "--output-dir", str(self.output), "--helm", helm], self.root)
+        self.assertEqual((code, stderr), (0, ""))
+        report = json.loads((self.output / cvu.REPORT_JSON).read_text())
+        self.assertEqual(report["values"]["added"], {"released": "2026-12-04"})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,90 @@
+---
+# Source: vcluster/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vc-report
+  namespace: replica-lab
+
+---
+# Source: vcluster/templates/role.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vc-report
+  namespace: replica-lab
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps", "pods", "services"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch"]
+
+---
+# Source: vcluster/templates/rolebinding.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vc-report
+  namespace: replica-lab
+subjects:
+  - kind: ServiceAccount
+    name: vc-report
+    namespace: replica-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: vc-report
+
+---
+# Source: vcluster/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: report
+  namespace: replica-lab
+spec:
+  selector:
+    app: vcluster
+    release: report
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8443
+
+---
+# Source: vcluster/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: report
+  namespace: replica-lab
+  labels:
+    app: vcluster
+    chart: "vcluster-0.2.0"
+    replica.nimeshbuilds.dev/uid: report-uid
+spec:
+  serviceName: report-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vcluster
+      release: report
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+  template:
+    metadata:
+      labels:
+        app: vcluster
+        release: report
+    spec:
+      serviceAccountName: vc-report
+      initContainers:
+        - name: init
+          image: "registry.k8s.io/example/init:1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      containers:
+        - name: syncer
+          image: "ghcr.io/loft-sh/vcluster-oss:0.2.0"
+        - name: kubernetes
+          image: "ghcr.io/example/kubernetes:v1.36.0"

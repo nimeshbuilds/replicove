@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "ControlPlane": {
+      "properties": {
+        "distro": {
+          "type": "object"
+        },
+        "statefulSet": {
+          "type": "object"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "controlPlane": {
+      "$ref": "#/$defs/ControlPlane"
+    },
+    "rbac": {
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

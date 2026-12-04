@@ -1,0 +1,22 @@
+controlPlane:
+  distro:
+    k8s:
+      image:
+        tag: v1.36.0
+  statefulSet:
+    image:
+      registry: ghcr.io
+      repository: example/runtime
+      tag: ""
+    persistence:
+      volumeClaim:
+        enabled: false
+        retentionPolicy: Retain
+        size: 1Gi
+rbac:
+  clusterRole:
+    enabled: false
+  enableVolumeSnapshotRules:
+    enabled: false
+init:
+  image: registry.k8s.io/example/init:1.0.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

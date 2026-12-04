@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: vcluster
+    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
+    {{- with .Values.controlPlane.statefulSet.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  serviceName: {{ .Release.Name }}-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vcluster
+      release: {{ .Release.Name }}
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: {{ .Values.controlPlane.statefulSet.persistence.volumeClaim.retentionPolicy }}
+  {{- if .Values.controlPlane.statefulSet.persistence.volumeClaim.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.controlPlane.statefulSet.persistence.volumeClaim.size }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        app: vcluster
+        release: {{ .Release.Name }}
+    spec:
+      serviceAccountName: vc-{{ .Release.Name }}
+      initContainers:
+        - name: init
+          image: {{ .Values.init.image | quote }}
+      containers:
+        - name: syncer
+          image: "{{ .Values.controlPlane.statefulSet.image.registry }}/{{ .Values.controlPlane.statefulSet.image.repository }}:{{ .Values.controlPlane.statefulSet.image.tag | default .Chart.AppVersion }}"
+        - name: kubernetes
+          image: "ghcr.io/example/kubernetes:{{ .Values.controlPlane.distro.k8s.image.tag }}"

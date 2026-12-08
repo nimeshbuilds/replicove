@@ -26,6 +26,8 @@ python3 hack/check-vcluster-update.py --candidate-chart candidate.tgz --output-d
 
 Before it renders anything, the default pinned archive `.cache/vcluster-<pinned version>.tgz` must match the SHA-256 pinned in `hack/fetch-chart.sh` and `catalog.ChartSHA256`. Otherwise the helper exits with status 2 and writes nothing. It applies the same check to a `--pinned-chart` archive that declares the pinned version. The report records the SHA-256 of each archive. Review the candidate's provenance separately.
 
+Paths given to `--pinned-chart`, `--candidate-chart`, `--output-dir`, `--values` and `--helm` may be relative; they are resolved against the current working directory before anything is rendered, so they also work when Helm runs inside its scratch directory. The script itself is located relative to the current directory like any other command. The default pinned archive `.cache/vcluster-<pinned version>.tgz` and the pin files `internal/catalog/catalog.go` and `hack/fetch-chart.sh` are always read from the repository root, which is the directory containing `hack/`, wherever the command is run from.
+
 The helper writes `vcluster-report.json`, which is canonical, and `vcluster-report.md`, which is rendered from it, into `--output-dir`. A temporary Helm scratch directory inside the output directory is removed before exit. The report has these sections:
 
 - schema and values: `values.schema.json` paths and `values.yaml` defaults that were added, removed or changed

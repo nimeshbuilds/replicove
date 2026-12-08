@@ -106,6 +106,15 @@ def read_text_input(path, what):
         raise InputError(f"{what} {Path(path).name} is not valid UTF-8") from None
 
 
+def absolute(path):
+    """Absolute path against the current working directory, without resolving symlinks.
+
+    Helm runs with its working directory set to the render scratch directory, so every path handed
+    to it must be absolute. Call this before any rendering, and never after a chdir.
+    """
+    return Path(os.path.abspath(os.fspath(path)))
+
+
 def read_pins(root=ROOT):
     root = Path(root)
     catalog = read_text_input(root / "internal/catalog/catalog.go", "catalog source")
@@ -1091,15 +1100,18 @@ def compare(args, root=ROOT, resolver=resolve_digest):
     pins = read_pins(root)
     is_default = args.pinned_chart is None
     pinned_path = Path(args.pinned_chart) if args.pinned_chart else root / ".cache" / f"vcluster-{pins['chartVersion']}.tgz"
+    pinned_path = absolute(pinned_path)
     matches = check_pinned_archive(pinned_path, pins, is_default)
     pinned = load_chart(pinned_path)
     if not matches and pinned["version"] == pins["chartVersion"]:
         raise InputError(f"{pinned_path.name} claims pinned version {pins['chartVersion']} but its sha256 "
                          f"{pinned['sha256']} differs from the repository pin {pins['fetchChartSHA256']}")
-    candidate = load_chart(args.candidate_chart)
+    candidate_path = absolute(args.candidate_chart)
+    candidate = load_chart(candidate_path)
 
     if args.values:
-        values_raw = read_input(args.values, "values file")
+        values_path = absolute(args.values)
+        values_raw = read_input(values_path, "values file")
         custom = _mapping(yaml_load(values_raw, Path(args.values).name), f"values file {Path(args.values).name}")
         profiles = ("custom",)
         value_sets = {"custom": custom}
@@ -1110,8 +1122,8 @@ def compare(args, root=ROOT, resolver=resolve_digest):
         values_source = {"source": "catalog", "imageTag": "rendered chart version",
                          "guestVersion": pins["guestVersion"]}
 
-    helm = find_helm(args.helm, root)
-    output = Path(args.output_dir)
+    helm = absolute(find_helm(args.helm, root))
+    output = absolute(args.output_dir)
     created = []
     try:
         for directory in reversed([output, *output.parents]):
@@ -1134,7 +1146,7 @@ def compare(args, root=ROOT, resolver=resolve_digest):
             renders = {}
             for profile in profiles:
                 renders[profile] = {}
-                for side, chart, path in (("pinned", pinned, pinned_path), ("candidate", candidate, Path(args.candidate_chart))):
+                for side, chart, path in (("pinned", pinned, pinned_path), ("candidate", candidate, candidate_path)):
                     if profile == "custom":
                         values = value_sets["custom"]
                     else:

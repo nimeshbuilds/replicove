@@ -11,7 +11,9 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -881,6 +883,71 @@ class RenderPathRefusals(FakeRoot):
         self.assertEqual((code, stderr), (0, ""))
         report = json.loads((self.output / cvu.REPORT_JSON).read_text())
         self.assertEqual(report["values"]["added"], {"released": "2026-12-04"})
+
+
+DOCS_EXAMPLE = "python3 hack/check-vcluster-update.py --candidate-chart candidate.tgz --output-dir report/"
+
+
+class RelativePaths(FakeRoot):
+    """O-1: paths given relative to the working directory must work, because Helm runs in a scratch directory.
+
+    The docs example is read from docs/maintaining-replicove.md and executed verbatim from a temporary
+    working directory, so the documented command and the tested command cannot drift apart.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.pinned = build_chart("base", self.tmp)
+        self.root = self.make_root(self.pinned.read_bytes(), version="0.1.0")
+        (self.root / "hack" / "check-vcluster-update.py").write_bytes((HERE / "check-vcluster-update.py").read_bytes())
+        (self.root / "candidate.tgz").write_bytes(build_chart("rbac-added", self.tmp).read_bytes())
+
+    def run_shell(self, command, cwd=None, env_extra=None):
+        env = dict(os.environ, HELM=self.helm, TMPDIR=str(self.tmp))
+        env.update(env_extra or {})
+        result = subprocess.run(["bash", "-c", command], cwd=cwd or self.root, env=env,
+                                capture_output=True, text=True, timeout=300)
+        return result.returncode, result.stdout, result.stderr
+
+    def assert_report(self, code, stderr, directory):
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertEqual(sorted(p.name for p in directory.iterdir()), [cvu.REPORT_JSON, cvu.REPORT_MARKDOWN])
+        report = json.loads((directory / cvu.REPORT_JSON).read_text())
+        self.assertEqual(report["renderErrors"], [])
+
+    def test_docs_example_is_quoted_exactly(self):
+        docs = (ROOT / "docs/maintaining-replicove.md").read_text()
+        self.assertEqual(docs.count(DOCS_EXAMPLE), 1)
+
+    def test_exact_docs_example_from_the_repository_root(self):
+        self.helm = helm_or_skip(self)
+        code, _, stderr = self.run_shell(DOCS_EXAMPLE)
+        self.assert_report(code, stderr, self.root / "report")
+
+    def test_exact_docs_example_with_relative_script_path_from_a_subdirectory(self):
+        self.helm = helm_or_skip(self)
+        (self.root / "notes").mkdir()
+        command = DOCS_EXAMPLE.replace("python3 hack/", "python3 ../hack/").replace(
+            "--candidate-chart candidate.tgz", "--candidate-chart ../candidate.tgz")
+        code, _, stderr = self.run_shell(command, cwd=self.root / "notes")
+        self.assert_report(code, stderr, self.root / "notes" / "report")
+
+    def test_relative_pinned_chart_values_and_helm(self):
+        self.helm = helm_or_skip(self)
+        values = self.root / "custom.yaml"
+        values.write_text("rbac:\n  clusterRole:\n    enabled: false\n")
+        os.symlink(self.helm, self.root / "helm-link")
+        for label, extra, env_extra in (
+            ("relative --pinned-chart", "--pinned-chart .cache/vcluster-0.1.0.tgz", None),
+            ("relative --values", "--values custom.yaml", None),
+            ("relative --helm", "--helm ./helm-link", None),
+            ("relative $HELM", "", {"HELM": "./helm-link"}),
+        ):
+            with self.subTest(case=label):
+                shutil.rmtree(self.root / "report", ignore_errors=True)
+                code, _, stderr = self.run_shell(f"{DOCS_EXAMPLE} {extra}".strip(), env_extra=env_extra)
+                self.assert_report(code, stderr, self.root / "report")
 
 
 if __name__ == "__main__":

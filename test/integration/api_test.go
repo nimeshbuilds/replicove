@@ -112,6 +112,33 @@ func TestAPIServerContract(t *testing.T) {
 		}
 	})
 
+	t.Run("admission accepts every catalog profile and keeps the profile immutable", func(t *testing.T) {
+		for i, profile := range catalog.Profiles() {
+			obj := newRequest(fmt.Sprintf("profile-%d", i))
+			obj.Spec.Profile = profile
+			if err := c.Create(ctx, obj); err != nil {
+				t.Fatalf("%s rejected: %v", profile, err)
+			}
+			if err := c.Delete(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obj := newRequest("profile-change")
+		if err := c.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		obj.Spec.Profile = catalog.Profile0378
+		if err := c.Update(ctx, obj); !apierrors.IsInvalid(err) {
+			t.Fatalf("profile change was not rejected: %v", err)
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil || obj.Spec.Profile != catalog.Profile {
+			t.Fatalf("stored profile changed: %v", err)
+		}
+		if err := c.Delete(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("mirror admission preserves selection and run identity", func(t *testing.T) {
 		m := &v1alpha1.ReplicaMirror{ObjectMeta: metav1.ObjectMeta{Name: "mirror-admission", Namespace: "lab"}, Spec: v1alpha1.ReplicaMirrorSpec{Template: v1alpha1.ClusterReplicaSpec{Profile: catalog.PersistentProfile, TTL: "1h", CleanupPolicy: "DeleteOwned", GrantRef: "mirror-source", Replication: &v1alpha1.ReplicationSpec{Namespaces: []string{"source"}}}, Volumes: []v1alpha1.NamespacedName{{Namespace: "source", Name: "data"}}}}
 		if err := c.Create(ctx, m); err != nil {
@@ -272,61 +299,131 @@ func TestAPIServerContract(t *testing.T) {
 		}
 	})
 
-	t.Run("Helm cleanup keeps evidence and refuses foreign ownership", func(t *testing.T) {
-		kube, err := kubernetes.NewForConfig(config)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("0.37.1 release stays observable and 0.37.8 profiles install", func(t *testing.T) {
+		old, current := os.Getenv("VCLUSTER_CHART"), os.Getenv("VCLUSTER_CHART_0378")
+		if old == "" || current == "" {
+			t.Fatal("VCLUSTER_CHART and VCLUSTER_CHART_0378 are required for this integration suite")
 		}
-		store := storage.Init(driver.NewSecrets(kube.CoreV1().Secrets("lab")))
-		req := runtimeprovider.Request{Namespace: "lab", OwnerUID: "helm-test-uid", Reference: catalog.Resolve("helm-test-uid")}
-		manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cleanup-fixture\n  namespace: lab\n"
-		rel := &releasev1.Release{Name: req.Reference.ReleaseName, Namespace: "lab", Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}, Manifest: manifest, Labels: map[string]string{catalog.OwnerLabel: req.OwnerUID}}
-		if err := store.Create(rel); err != nil {
-			t.Fatal(err)
+		chartVersion := func(namespace, release string) string {
+			t.Helper()
+			kube, err := kubernetes.NewForConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rel, err := storage.Init(driver.NewSecrets(kube.CoreV1().Secrets(namespace))).Last(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rel.(*releasev1.Release).Chart.Metadata.Version
 		}
-		obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-fixture", Namespace: "lab", Labels: map[string]string{"app.kubernetes.io/managed-by": "Helm"}, Annotations: map[string]string{"meta.helm.sh/release-name": "unrelated-release", "meta.helm.sh/release-namespace": "lab"}}}
-		if err := c.Create(ctx, obj); err != nil {
-			t.Fatal(err)
-		}
-		p := &helmprovider.Provider{Config: config, Client: c, Namespace: "lab", ChartPaths: []string{"/does-not-exist.tgz"}}
-		if err := p.Delete(ctx, req); !errors.Is(err, runtimeprovider.ErrOwnership) {
-			t.Fatalf("did not block foreign object: %v", err)
-		}
-		if _, err := store.Last(req.Reference.ReleaseName); err != nil {
-			t.Fatal("lost release history on ownership conflict")
-		}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-			t.Fatal("touched foreign object")
-		}
-		obj.Annotations["meta.helm.sh/release-name"] = req.Reference.ReleaseName
-		// envtest has no garbage collector. A test finalizer simulates unfinished deletion.
-		obj.Finalizers = []string{"test.nimeshbuilds.dev/hold"}
-		if err := c.Update(ctx, obj); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.Delete(ctx, req); err == nil {
-			t.Fatal("claimed deletion complete while a manifest object remained")
-		}
-		if _, err := store.Last(req.Reference.ReleaseName); err != nil {
-			t.Fatal("lost retry evidence during partial deletion")
-		}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-			t.Fatal(err)
-		}
-		if obj.DeletionTimestamp.IsZero() {
-			t.Fatal("Helm did not request deletion")
-		}
-		obj.Finalizers = nil // simulate completion by the absent test garbage collector
-		if err := c.Update(ctx, obj); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.Delete(ctx, req); err != nil {
-			t.Fatalf("cleanup could not resume without chart archive: %v", err)
-		}
-		if _, err := store.Last(req.Reference.ReleaseName); !errors.Is(err, driver.ErrReleaseNotFound) {
-			t.Fatalf("history not purged after manifest absence: %v", err)
+		for _, tc := range []struct{ namespace, uid, profile, version, kind string }{
+			{"upgrade-0371", "existing-0371-uid", catalog.Profile, "0.37.1", "Deployment"},
+			{"new-0378-lab", "new-0378-lab-uid", catalog.Profile0378, "0.37.8", "Deployment"},
+			{"new-0378-persistent", "new-0378-persistent-uid", catalog.PersistentProfile0378, "0.37.8", "StatefulSet"},
+		} {
+			t.Run(tc.profile, func(t *testing.T) {
+				if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace}}); err != nil {
+					t.Fatal(err)
+				}
+				req := runtimeprovider.Request{Namespace: tc.namespace, OwnerUID: tc.uid, Reference: catalog.ResolveProfile(tc.uid, tc.profile)}
+				// The 0.37.1 release is installed by an operator that only has the
+				// 0.37.1 archive, as an alpha.4 installation would have done.
+				paths := []string{old, current}
+				if tc.version == "0.37.1" {
+					paths = []string{old}
+				}
+				p := &helmprovider.Provider{Config: config, Client: c, Namespace: tc.namespace, ChartPaths: paths}
+				if _, err := p.Ensure(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				if got := chartVersion(tc.namespace, req.Reference.ReleaseName); got != tc.version {
+					t.Fatalf("installed chart %s, want %s", got, tc.version)
+				}
+				workloads := &unstructured.UnstructuredList{}
+				workloads.SetAPIVersion("apps/v1")
+				workloads.SetKind(tc.kind + "List")
+				if err := c.List(ctx, workloads, client.InNamespace(tc.namespace), client.MatchingLabels{catalog.OwnerLabel: tc.uid}); err != nil {
+					t.Fatal(err)
+				}
+				if len(workloads.Items) != 1 {
+					t.Fatalf("want one owned %s, got %d", tc.kind, len(workloads.Items))
+				}
+				// After the operator gains 0.37.8, the recorded release is observed,
+				// never reinstalled or reported as a profile mismatch.
+				for _, after := range [][]string{{old, current}, {"/does-not-exist.tgz"}} {
+					p = &helmprovider.Provider{Config: config, Client: c, Namespace: tc.namespace, ChartPaths: after}
+					observation, err := p.Ensure(ctx, req)
+					if err != nil || observation.Ready {
+						t.Fatalf("observation after upgrade failed: %v", err)
+					}
+				}
+				if got := chartVersion(tc.namespace, req.Reference.ReleaseName); got != tc.version {
+					t.Fatalf("release moved to chart %s", got)
+				}
+			})
 		}
 	})
+
+	// Cleanup needs only the recorded release identity, for either chart version.
+	for _, profile := range []string{catalog.Profile, catalog.Profile0378} {
+		t.Run("Helm cleanup keeps evidence and refuses foreign ownership/"+profile, func(t *testing.T) {
+			suffix := strings.ReplaceAll(strings.TrimPrefix(profile, "vcluster-"), ".", "")
+			uid := "helm-test-uid-" + suffix
+			kube, err := kubernetes.NewForConfig(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := storage.Init(driver.NewSecrets(kube.CoreV1().Secrets("lab")))
+			req := runtimeprovider.Request{Namespace: "lab", OwnerUID: uid, Reference: catalog.ResolveProfile(uid, profile)}
+			manifest := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cleanup-fixture-" + suffix + "\n  namespace: lab\n"
+			rel := &releasev1.Release{Name: req.Reference.ReleaseName, Namespace: "lab", Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}, Manifest: manifest, Labels: map[string]string{catalog.OwnerLabel: req.OwnerUID}}
+			if err := store.Create(rel); err != nil {
+				t.Fatal(err)
+			}
+			obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-fixture-" + suffix, Namespace: "lab", Labels: map[string]string{"app.kubernetes.io/managed-by": "Helm"}, Annotations: map[string]string{"meta.helm.sh/release-name": "unrelated-release", "meta.helm.sh/release-namespace": "lab"}}}
+			if err := c.Create(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			p := &helmprovider.Provider{Config: config, Client: c, Namespace: "lab", ChartPaths: []string{"/does-not-exist.tgz"}}
+			if err := p.Delete(ctx, req); !errors.Is(err, runtimeprovider.ErrOwnership) {
+				t.Fatalf("did not block foreign object: %v", err)
+			}
+			if _, err := store.Last(req.Reference.ReleaseName); err != nil {
+				t.Fatal("lost release history on ownership conflict")
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				t.Fatal("touched foreign object")
+			}
+			obj.Annotations["meta.helm.sh/release-name"] = req.Reference.ReleaseName
+			// envtest has no garbage collector. A test finalizer simulates unfinished deletion.
+			obj.Finalizers = []string{"test.nimeshbuilds.dev/hold"}
+			if err := c.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Delete(ctx, req); err == nil {
+				t.Fatal("claimed deletion complete while a manifest object remained")
+			}
+			if _, err := store.Last(req.Reference.ReleaseName); err != nil {
+				t.Fatal("lost retry evidence during partial deletion")
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				t.Fatal(err)
+			}
+			if obj.DeletionTimestamp.IsZero() {
+				t.Fatal("Helm did not request deletion")
+			}
+			obj.Finalizers = nil // simulate completion by the absent test garbage collector
+			if err := c.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Delete(ctx, req); err != nil {
+				t.Fatalf("cleanup could not resume without chart archive: %v", err)
+			}
+			if _, err := store.Last(req.Reference.ReleaseName); !errors.Is(err, driver.ErrReleaseNotFound) {
+				t.Fatalf("history not purged after manifest absence: %v", err)
+			}
+		})
+	}
 }
 
 func TestOperatorInstallationChart(t *testing.T) {

@@ -1,6 +1,7 @@
 GO ?= go
 CONTROLLER_GEN_VERSION := v0.22.0
 CHART := $(CURDIR)/.cache/vcluster-0.37.1.tgz
+CHART_0378 := $(CURDIR)/.cache/vcluster-0.37.8.tgz
 
 .PHONY: build generate manifests test test-contract test-integration test-e2e vet check docs docs-serve
 
@@ -23,12 +24,12 @@ test:
 
 test-contract:
 	./hack/fetch-chart.sh
-	VCLUSTER_CHART="$(CHART)" $(GO) test -count=1 -run TestPinnedChartContract -v ./internal/runtime/helm
+	VCLUSTER_CHART="$(CHART)" VCLUSTER_CHART_0378="$(CHART_0378)" $(GO) test -count=1 -run TestPinnedChartContract -v ./internal/runtime/helm
 
 test-integration:
 	./hack/fetch-chart.sh
 	./hack/fetch-envtest.sh
-	VCLUSTER_CHART="$(CHART)" KUBEBUILDER_ASSETS="$(CURDIR)/.cache/envtest/controller-tools/envtest" $(GO) test -count=1 -tags=integration -v ./test/integration
+	VCLUSTER_CHART="$(CHART)" VCLUSTER_CHART_0378="$(CHART_0378)" KUBEBUILDER_ASSETS="$(CURDIR)/.cache/envtest/controller-tools/envtest" $(GO) test -count=1 -tags=integration -v ./test/integration
 
 vet:
 	$(GO) vet ./...

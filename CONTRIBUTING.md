@@ -12,7 +12,7 @@ For a new adapter or API change, describe the workflow and proposed acceptance e
 
 ## Local development
 
-Use Go 1.27.1 or newer. Fork the repository, create a focused branch, and build from source:
+Use Go 1.27.4 or newer. Fork the repository, create a focused branch, and build from source:
 
 ```sh
 git clone https://github.com/YOUR-USERNAME/replicove.git

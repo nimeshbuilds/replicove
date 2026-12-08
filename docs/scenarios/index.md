@@ -6,7 +6,7 @@ The walkthrough and its test are the same checked-in program: [`examples/scenari
 
 ## Prepare once
 
-Use a **Linux amd64 machine and Linux amd64 Docker engine**, with Docker running, Bash, Git, curl, Python 3, OpenSSL, make, and Go **1.27.1** as declared in [`go.mod`](https://github.com/nimeshbuilds/replicove/blob/main/go.mod). Normal Unix utilities, including tar, gzip, `sha256sum` and `shasum`, must be available. The runner fetches the pinned Kubernetes, kind and Helm helper tools. Network access is needed for GitHub, GHCR, Kubernetes images, and the fixture dependencies.
+Use a **Linux amd64 machine and Linux amd64 Docker engine**, with Docker running, Bash, Git, curl, Python 3, OpenSSL, make, and Go **1.27.4** as declared in [`go.mod`](https://github.com/nimeshbuilds/replicove/blob/main/go.mod). Normal Unix utilities, including tar, gzip, `sha256sum` and `shasum`, must be available. The runner fetches the pinned Kubernetes, kind and Helm helper tools. Network access is needed for GitHub, GHCR, Kubernetes images, and the fixture dependencies.
 
 ```bash
 git clone https://github.com/nimeshbuilds/replicove.git

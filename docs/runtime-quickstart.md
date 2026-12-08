@@ -6,7 +6,7 @@ This guide runs the legacy runtime-only mode: create a vCluster, connect to its 
 
 ## Before you start
 
-Use a disposable host cluster/context administered by someone you trust. You need Git, `make`, Go 1.27.1+, `kubectl`, and the [vCluster CLI v0.37.1](https://github.com/loft-sh/vcluster/releases/tag/v0.37.1). You do not need a Helm CLI or a published operator image: the operator runs locally and provisions vCluster through the Helm SDK.
+Use a disposable host cluster/context administered by someone you trust. You need Git, `make`, Go 1.27.4+, `kubectl`, and the [vCluster CLI v0.37.1](https://github.com/loft-sh/vcluster/releases/tag/v0.37.1). You do not need a Helm CLI or a published operator image: the operator runs locally and provisions vCluster through the Helm SDK.
 
 The lab role is broad inside `replica-lab`. When running locally, the operator uses your selected kubeconfig identity. The example is for trusted administrator-operated labs; see [Security](../SECURITY.md).
 

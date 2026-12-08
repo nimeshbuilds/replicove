@@ -1,0 +1,6 @@
+apiVersion: v2
+name: vcluster
+description: Offline test fixture for hack/check-vcluster-update.py
+type: application
+version: 0.2.0
+appVersion: 0.2.0

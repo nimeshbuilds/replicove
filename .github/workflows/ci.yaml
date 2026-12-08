@@ -53,6 +53,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  live-vcluster-0378:
+    if: ${{ !inputs.mirror_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      E2E_PROFILE: vcluster-0.37.8-lab
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Run the host and guest lifecycle with the 0.37.8 lab profile
+        run: make test-e2e
+      - name: Retain sanitized lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: live-vcluster-0378-evidence
+          path: .cache/e2e/run.*/artifacts/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+
   replica-workflow:
     if: ${{ !inputs.mirror_only }}
     runs-on: ubuntu-24.04

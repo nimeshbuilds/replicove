@@ -13,6 +13,12 @@ Kubernetes compatibility follows served APIs and tested minors. A host distribut
 
 Dependabot already groups Kubernetes/controller-runtime/Helm module updates and checks GitHub Actions and base images. These changes go through review and the same CI; dependency updates do not authorize automatic rollout.
 
+## Several chart versions
+
+`internal/catalog` holds one entry per profile: chart version, URL, SHA-256 and guest version. A replica records its profile's entry at creation and is always compared with the entry of that same profile, so adding an entry never changes existing replicas. Keep old entries while any request may still reference them; cleanup only needs the recorded release name. `hack/fetch-chart.sh` fetches every pinned archive, and `hack/check-vcluster-update.py` compares a candidate with the default entry (the unsuffixed constants and the first `expected=` line). Administrators can pass `--chart-path` once per archive; each install uses the archive matching its profile's SHA-256.
+
+vCluster 0.37.8 renders the lab profile's control-plane Deployment with the `Recreate` strategy; 0.37.1 used a rolling update with one surge pod. The persistent profile's StatefulSet is unchanged. Replicove never upgrades a release in place: `Ensure` installs a missing release and otherwise only observes it. The strategy therefore only applies when an administrator runs `helm upgrade` on a release by hand; for a lab release that replaces the control-plane pod rather than starting a second one first.
+
 ## Candidate comparison report
 
 `hack/check-vcluster-update.py` also compares the pinned vCluster chart with a candidate chart archive and writes a reviewable report. It renders local archives with `helm template` only. It has no cluster access, never downloads a chart, never changes the catalog or a profile, and never moves a running replica.

@@ -63,7 +63,7 @@ The multi-architecture operator image is published at `ghcr.io/nimeshbuilds/repl
 
 ## Build the matching CLI from source
 
-Use this option if you want to inspect or modify the code. It requires Git and the Go version in `go.mod` (Go **1.27.1** for this release).
+Use this option if you want to inspect or modify the code. It requires Git and the Go version in `go.mod` (Go **1.27.4** for this release).
 
 ```bash
 git clone https://github.com/nimeshbuilds/replicove.git replicove-source

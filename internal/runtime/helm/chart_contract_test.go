@@ -22,7 +22,7 @@ func TestPinnedChartContract(t *testing.T) {
 	if path == "" {
 		t.Skip("set VCLUSTER_CHART to run the upstream contract check (make test-contract)")
 	}
-	ch, err := LoadChart(context.Background(), path)
+	ch, err := LoadChart(context.Background(), pinned(t, catalog.Profile), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestPinnedChartContractPersistent(t *testing.T) {
 	if path == "" {
 		t.Skip("run make test-contract")
 	}
-	ch, err := LoadChart(context.Background(), path)
+	ch, err := LoadChart(context.Background(), pinned(t, catalog.Profile), path)
 	if err != nil {
 		t.Fatal(err)
 	}

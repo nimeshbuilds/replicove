@@ -30,7 +30,8 @@ import (
 )
 
 func main() {
-	var namespace, chartPath, probes, stateNamespace string
+	var namespace, probes, stateNamespace string
+	var chartPaths helmprovider.ChartPaths
 	var bootstrapStateKey bool
 	var chaosEnabled, chaosNetworkPolicyEnforced, databasesEnabled bool
 	flag.BoolVar(&chaosEnabled, "chaos", false, "Enable bounded guest chaos experiments")
@@ -42,7 +43,7 @@ func main() {
 	flag.BoolVar(&bootstrapStateKey, "bootstrap-state-key", false, "Initialize the immutable state key once, then exit (installation Job only)")
 	flag.StringVar(&stateNamespace, "state-namespace", "", "Administrator-only namespace for encrypted captures and access state")
 	flag.StringVar(&namespace, "watch-namespace", "", "Required: one administrator-granted lab namespace")
-	flag.StringVar(&chartPath, "chart-path", "", "Optional administrator-supplied archive; SHA-256 must match the pinned profile")
+	flag.Var(&chartPaths, "chart-path", "Optional administrator-supplied vCluster archive; repeat for several chart versions. Each install uses the archive whose SHA-256 matches its profile's pin")
 	flag.StringVar(&probes, "health-probe-bind-address", ":8081", "Health probe address")
 	logOptions := zap.Options{}
 	logOptions.BindFlags(flag.CommandLine)
@@ -77,7 +78,7 @@ func main() {
 	check(err)
 	uncached, err := client.New(config, client.Options{Scheme: scheme})
 	check(err)
-	provider := &helmprovider.Provider{Config: config, Client: uncached, Namespace: namespace, ChartPath: chartPath}
+	provider := &helmprovider.Provider{Config: config, Client: uncached, Namespace: namespace, ChartPaths: chartPaths}
 	reconciler := &controller.Reconciler{Client: mgr.GetClient(), Provider: provider, Namespace: namespace}
 	if stateNamespace != "" {
 		if stateNamespace == namespace {

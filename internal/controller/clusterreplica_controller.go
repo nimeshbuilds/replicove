@@ -40,7 +40,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, key ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, key.NamespacedName, obj); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if obj.Spec.Profile == catalog.PersistentProfile || obj.Spec.GrantRef != "" || obj.Spec.Replication != nil || obj.Spec.Target != nil || obj.Spec.CleanupPolicy == "DeleteOwned" {
+	if catalog.IsPersistent(obj.Spec.Profile) || obj.Spec.GrantRef != "" || obj.Spec.Replication != nil || obj.Spec.Target != nil || obj.Spec.CleanupPolicy == "DeleteOwned" {
 		if r.Workflow == nil {
 			return r.report(ctx, obj, "Blocked", "ReplicaWorkflowDisabled", "Configure an administrator-only state namespace to enable replication.", false, pollInterval)
 		}
@@ -75,15 +75,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, key ctrl.Request) (ctrl.Resu
 	}
 	if obj.Status.Runtime == nil {
 		before := obj.DeepCopy()
-		resolved := catalog.Resolve(string(obj.UID))
+		resolved := catalog.ResolveProfile(string(obj.UID), obj.Spec.Profile)
 		obj.Status.Runtime = &resolved
 		obj.Status.ExpiresAt = &metav1.Time{Time: expires}
 		obj.Status.Phase = "Provisioning"
 		obj.Status.ObservedGeneration = obj.Generation
 		return ctrl.Result{RequeueAfter: time.Millisecond}, r.Status().Patch(ctx, obj, client.MergeFrom(before))
 	}
-	// A persisted reference is never silently re-resolved to another version.
-	if *obj.Status.Runtime != catalog.Resolve(string(obj.UID)) {
+	// A persisted reference is never silently re-resolved to another version:
+	// it must match the catalog entry of the profile it recorded, and that
+	// profile must be the (immutable) spec profile.
+	recorded := obj.Status.Runtime.Profile
+	if recorded != obj.Spec.Profile || *obj.Status.Runtime != catalog.ResolveProfile(string(obj.UID), recorded) {
 		return r.report(ctx, obj, "Blocked", "ProfileMismatch", "The recorded runtime requires its original catalog adapter.", false, retryBeforeExpiry(now, expires))
 	}
 	observation, err := r.Provider.Ensure(ctx, request(obj))

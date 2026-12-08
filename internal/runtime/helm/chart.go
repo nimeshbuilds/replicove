@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nimeshbuilds/cluster-replica/internal/catalog"
@@ -15,33 +17,55 @@ import (
 	"helm.sh/helm/v4/pkg/chart/loader"
 )
 
-// LoadChart accepts an administrator-supplied archive or the fixed upstream URL.
-// Both paths must have the pinned hash; a CR cannot supply a URL or local path.
-func LoadChart(ctx context.Context, path string) (chart.Charter, error) {
-	var body io.ReadCloser
-	if path != "" {
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		body = f
-	} else {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalog.ChartURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if res.StatusCode != http.StatusOK {
-			res.Body.Close()
-			return nil, fmt.Errorf("chart download returned HTTP %d", res.StatusCode)
-		}
-		body = res.Body
+const maxArchiveBytes = 4 << 20
+
+// LoadChart accepts administrator-supplied archives or the entry's fixed
+// upstream URL. With archives, it uses the one whose SHA-256 equals the entry's
+// pin and never falls back to a download. A CR cannot supply a URL or path.
+func LoadChart(ctx context.Context, entry catalog.Entry, paths ...string) (chart.Charter, error) {
+	if entry.ChartURL == "" || len(entry.ChartSHA256) != 64 {
+		return nil, errors.New("profile has no pinned chart")
 	}
-	defer body.Close()
-	const maxArchiveBytes = 4 << 20
+	if len(paths) > 0 {
+		for _, path := range paths {
+			f, err := os.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			data, err := readArchive(f)
+			f.Close()
+			if err != nil {
+				return nil, err
+			}
+			if digest(data) == entry.ChartSHA256 {
+				return loader.LoadArchive(bytes.NewReader(data))
+			}
+		}
+		return nil, fmt.Errorf("chart SHA-256 mismatch")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, entry.ChartURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("chart download returned HTTP %d", res.StatusCode)
+	}
+	data, err := readArchive(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	if digest(data) != entry.ChartSHA256 {
+		return nil, fmt.Errorf("chart SHA-256 mismatch")
+	}
+	return loader.LoadArchive(bytes.NewReader(data))
+}
+
+func readArchive(body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, maxArchiveBytes+1))
 	if err != nil {
 		return nil, err
@@ -49,8 +73,25 @@ func LoadChart(ctx context.Context, path string) (chart.Charter, error) {
 	if len(data) > maxArchiveBytes {
 		return nil, fmt.Errorf("chart exceeds archive size limit")
 	}
-	if fmt.Sprintf("%x", sha256.Sum256(data)) != catalog.ChartSHA256 {
-		return nil, fmt.Errorf("chart SHA-256 mismatch")
+	return data, nil
+}
+
+func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+// ChartPaths collects repeated --chart-path flags. A single flag behaves as it
+// always has; an empty value adds nothing, matching the former empty default.
+type ChartPaths []string
+
+func (c *ChartPaths) String() string {
+	if c == nil {
+		return ""
 	}
-	return loader.LoadArchive(bytes.NewReader(data))
+	return strings.Join(*c, ",")
+}
+
+func (c *ChartPaths) Set(value string) error {
+	if value != "" {
+		*c = append(*c, value)
+	}
+	return nil
 }

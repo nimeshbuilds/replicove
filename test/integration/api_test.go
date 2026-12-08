@@ -248,7 +248,7 @@ func TestAPIServerContract(t *testing.T) {
 			t.Fatal("VCLUSTER_CHART is required for this integration suite")
 		}
 		req := runtimeprovider.Request{Namespace: "lab", OwnerUID: "install-test-uid", Reference: catalog.Resolve("install-test-uid")}
-		p := &helmprovider.Provider{Config: config, Client: c, Namespace: "lab", ChartPath: path}
+		p := &helmprovider.Provider{Config: config, Client: c, Namespace: "lab", ChartPaths: []string{path}}
 		observation, err := p.Ensure(ctx, req)
 		if err != nil {
 			t.Fatal(err)
@@ -265,7 +265,7 @@ func TestAPIServerContract(t *testing.T) {
 		}
 		// A resumed observation must not fetch/reinstall the chart. envtest has no
 		// scheduler/controller-manager, so this Deployment correctly stays unready.
-		p.ChartPath = "/does-not-exist.tgz"
+		p.ChartPaths = []string{"/does-not-exist.tgz"}
 		observation, err = p.Ensure(ctx, req)
 		if err != nil || observation.Ready {
 			t.Fatalf("idempotent observation failed: %v", err)
@@ -288,7 +288,7 @@ func TestAPIServerContract(t *testing.T) {
 		if err := c.Create(ctx, obj); err != nil {
 			t.Fatal(err)
 		}
-		p := &helmprovider.Provider{Config: config, Client: c, Namespace: "lab", ChartPath: "/does-not-exist.tgz"}
+		p := &helmprovider.Provider{Config: config, Client: c, Namespace: "lab", ChartPaths: []string{"/does-not-exist.tgz"}}
 		if err := p.Delete(ctx, req); !errors.Is(err, runtimeprovider.ErrOwnership) {
 			t.Fatalf("did not block foreign object: %v", err)
 		}

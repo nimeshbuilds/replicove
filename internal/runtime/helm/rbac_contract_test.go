@@ -30,7 +30,7 @@ func TestPinnedChartContractRBAC(t *testing.T) {
 	if path == "" {
 		t.Skip("run make test-contract")
 	}
-	upstream, err := LoadChart(context.Background(), path)
+	upstream, err := LoadChart(context.Background(), pinned(t, catalog.Profile), path)
 	if err != nil {
 		t.Fatal(err)
 	}

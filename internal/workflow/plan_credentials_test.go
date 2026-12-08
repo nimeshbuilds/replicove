@@ -41,15 +41,21 @@ func (s *captureStub) Capture(context.Context, *api.ClusterReplica, *api.Replica
 }
 
 type stubRuntime struct {
-	ensure int
-	ready  bool
+	ensure, deletes int
+	ready           bool
+	last            runtimeprovider.Request
 }
 
-func (s *stubRuntime) Ensure(context.Context, runtimeprovider.Request) (runtimeprovider.Observation, error) {
+func (s *stubRuntime) Ensure(_ context.Context, req runtimeprovider.Request) (runtimeprovider.Observation, error) {
 	s.ensure++
+	s.last = req
 	return runtimeprovider.Observation{Ready: s.ready}, nil
 }
-func (s *stubRuntime) Delete(context.Context, runtimeprovider.Request) error { return nil }
+func (s *stubRuntime) Delete(_ context.Context, req runtimeprovider.Request) error {
+	s.deletes++
+	s.last = req
+	return nil
+}
 
 func planSecret(srcNS, srcName, guestNS, typ, reason string) state.Object {
 	desired := map[string]any{
@@ -78,6 +84,11 @@ func reconcileFixture(t *testing.T, plan *state.Plan) (*Engine, *api.ClusterRepl
 
 func reconcileFixtureAt(t *testing.T, plan *state.Plan, deletedAt *metav1.Time) (*Engine, *api.ClusterReplica, *stubRuntime, *captureStub, client.Client) {
 	t.Helper()
+	return reconcileFixtureProfile(t, plan, deletedAt, catalog.Profile, nil)
+}
+
+func reconcileFixtureProfile(t *testing.T, plan *state.Plan, deletedAt *metav1.Time, profile string, recorded *api.RuntimeReference) (*Engine, *api.ClusterReplica, *stubRuntime, *captureStub, client.Client) {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -99,9 +110,10 @@ func reconcileFixtureAt(t *testing.T, plan *state.Plan, deletedAt *metav1.Time) 
 			DeletionTimestamp: deletedAt,
 		},
 		Spec: api.ClusterReplicaSpec{
-			GrantRef: "fx-grant-team-a", Profile: catalog.Profile, TTL: "1h", CleanupPolicy: "DeleteOwned",
+			GrantRef: "fx-grant-team-a", Profile: profile, TTL: "1h", CleanupPolicy: "DeleteOwned",
 			Replication: &api.ReplicationSpec{Namespaces: []string{"fx-source-dev"}, Secrets: "Snapshot"},
 		},
+		Status: api.ClusterReplicaStatus{Runtime: recorded},
 	}
 	controllerutil.AddFinalizer(replica, Finalizer)
 	grant := &api.ReplicaGrant{

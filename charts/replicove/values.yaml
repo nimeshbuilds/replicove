@@ -1,7 +1,7 @@
 # Install into an administrator-only namespace, separate from destinationNamespace.
 image:
   repository: ghcr.io/nimeshbuilds/replicove
-  tag: "0.3.0-alpha.3"
+  tag: "0.3.0-alpha.4"
   # When set, digest takes precedence over tag (sha256: followed by 64 hex digits).
   digest: ""
   pullPolicy: IfNotPresent

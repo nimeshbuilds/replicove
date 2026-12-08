@@ -1,8 +1,8 @@
-Replicove v0.3.0-alpha.3 tightens how stored plans scope the credentials and resources they may copy, and adds tests for the in-scope and out-of-scope cases. Operators should upgrade to this release and refresh existing replicas so they use this version's grant-scope handling.
+Replicove v0.3.0-alpha.4 rebuilds the operator image and CLI with Go 1.27.4 and updated golang.org/x/net and golang.org/x/crypto modules, and adds a maintainer report for comparing candidate vCluster chart updates. There are no API, CRD, chart-template or configuration changes from v0.3.0-alpha.3.
 
 ```bash
 helm upgrade --install replicove oci://ghcr.io/nimeshbuilds/charts/replicove \
-  --version 0.3.0-alpha.3 \
+  --version 0.3.0-alpha.4 \
   --namespace replicove-system --create-namespace --wait --timeout 3m
 ```
 

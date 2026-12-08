@@ -62,7 +62,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: bootstrap
-          image: "ghcr.io/nimeshbuilds/replicove:0.3.0-alpha.3"
+          image: "ghcr.io/nimeshbuilds/replicove:0.3.0-alpha.4"
           imagePullPolicy: IfNotPresent
           args:
             - --bootstrap-state-key
@@ -115,7 +115,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: "ghcr.io/nimeshbuilds/replicove:0.3.0-alpha.3"
+          image: "ghcr.io/nimeshbuilds/replicove:0.3.0-alpha.4"
           imagePullPolicy: IfNotPresent
           args:
             - --watch-namespace=replica-lab

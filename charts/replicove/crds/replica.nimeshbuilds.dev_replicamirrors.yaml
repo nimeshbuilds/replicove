@@ -105,6 +105,8 @@ spec:
                     enum:
                     - vcluster-0.37.1-lab
                     - vcluster-0.37.1-persistent
+                    - vcluster-0.37.8-lab
+                    - vcluster-0.37.8-persistent
                     type: string
                   replication:
                     properties:

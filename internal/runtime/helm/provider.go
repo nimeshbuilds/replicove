@@ -31,7 +31,9 @@ type Provider struct {
 	Config    *rest.Config
 	Client    client.Client // uncached: status and ownership checks must be fresh
 	Namespace string
-	ChartPath string
+	// ChartPaths are optional administrator-supplied archives. Each install
+	// uses the archive whose SHA-256 matches the requested profile's pin.
+	ChartPaths []string
 }
 
 func (p *Provider) configuration(namespace string) (*action.Configuration, error) {
@@ -66,7 +68,8 @@ func Owned(rel release.Accessor, req runtimeprovider.Request) bool {
 }
 
 func (p *Provider) Ensure(ctx context.Context, req runtimeprovider.Request) (runtimeprovider.Observation, error) {
-	if (req.Reference.Profile != catalog.Profile && req.Reference.Profile != catalog.PersistentProfile) || req.Reference != catalog.ResolveProfile(req.OwnerUID, req.Reference.Profile) {
+	entry, known := catalog.Lookup(req.Reference.Profile)
+	if !known || req.Reference != catalog.ResolveProfile(req.OwnerUID, req.Reference.Profile) {
 		return runtimeprovider.Observation{}, runtimeprovider.ErrProfileMismatch
 	}
 	cfg, err := p.configuration(req.Namespace)
@@ -78,7 +81,7 @@ func (p *Provider) Ensure(ctx context.Context, req runtimeprovider.Request) (run
 		if err := p.namespaceAvailable(ctx, req); err != nil {
 			return runtimeprovider.Observation{}, err
 		}
-		ch, err := LoadChart(ctx, p.ChartPath)
+		ch, err := LoadChart(ctx, entry, p.ChartPaths...)
 		if err != nil {
 			return runtimeprovider.Observation{}, err
 		}
@@ -132,7 +135,7 @@ func (p *Provider) namespaceAvailable(ctx context.Context, req runtimeprovider.R
 }
 
 func (p *Provider) observe(ctx context.Context, req runtimeprovider.Request) (runtimeprovider.Observation, error) {
-	if req.Reference.Profile == catalog.PersistentProfile {
+	if catalog.IsPersistent(req.Reference.Profile) {
 		sets := &appsv1.StatefulSetList{}
 		if err := p.Client.List(ctx, sets, client.InNamespace(req.Namespace), client.MatchingLabels{catalog.OwnerLabel: req.OwnerUID}); err != nil {
 			return runtimeprovider.Observation{}, err

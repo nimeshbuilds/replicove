@@ -30,10 +30,15 @@ func TestPinnedChartContractRBAC(t *testing.T) {
 	if path == "" {
 		t.Skip("run make test-contract")
 	}
-	upstream, err := LoadChart(context.Background(), path)
+	upstream, err := LoadChart(context.Background(), pinned(t, catalog.Profile), path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkRBACContract(t, upstream, []string{catalog.Profile, catalog.PersistentProfile})
+}
+
+func checkRBACContract(t *testing.T, upstream chart.Charter, profiles []string) {
+	t.Helper()
 	operator, err := chartloader.Load(filepath.Join("..", "..", "..", "charts", "replicove"))
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +66,7 @@ func TestPinnedChartContractRBAC(t *testing.T) {
 					}
 				}
 			}
-			for _, profile := range []string{catalog.Profile, catalog.PersistentProfile} {
+			for _, profile := range profiles {
 				for _, obj := range renderRBACContract(t, upstream, version, "replica-lab", catalog.ValuesProfile("owner", profile)) {
 					resources := map[string]string{
 						"Secret": "secrets", "ConfigMap": "configmaps", "Service": "services", "ServiceAccount": "serviceaccounts",

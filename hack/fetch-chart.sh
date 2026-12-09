@@ -13,3 +13,17 @@ if [[ "$actual" != "$expected" ]]; then
   echo "Pinned chart checksum mismatch; remove $archive and investigate." >&2
   exit 1
 fi
+
+# Second pinned entry (vcluster-0.37.8-* profiles). The 0.37.1 lines above are
+# the default pin read by hack/check-vcluster-update.py; keep them first.
+archive_0378=.cache/vcluster-0.37.8.tgz
+expected_0378=c61e7d6c148a2a8aa405e48275dd60a302912c251273aa022621dcf2ef323a96
+if [[ ! -f "$archive_0378" ]]; then
+  curl --fail --location --max-time 60 https://charts.loft.sh/charts/vcluster-0.37.8.tgz --output "$archive_0378.tmp"
+  mv "$archive_0378.tmp" "$archive_0378"
+fi
+actual=$(shasum -a 256 "$archive_0378" | cut -d ' ' -f 1)
+if [[ "$actual" != "$expected_0378" ]]; then
+  echo "Pinned chart checksum mismatch; remove $archive_0378 and investigate." >&2
+  exit 1
+fi

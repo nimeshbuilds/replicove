@@ -42,7 +42,7 @@ The chart does not expose arbitrary vCluster values. Runtime configuration is an
 | --- | --- | --- |
 | `--watch-namespace` | Required for controller mode | One destination namespace |
 | `--state-namespace` | Empty | Enable full workflow with a separate protected namespace; installed chart sets it |
-| `--chart-path` | Empty | Administrator-supplied vCluster archive; SHA-256 must still match the profile |
+| `--chart-path` | Empty | Administrator-supplied vCluster archive. Repeat the flag to supply archives for several chart versions; each install uses the archive whose SHA-256 matches its profile's pin. When any archive is supplied, the operator does not download charts, so a profile without a matching archive fails with a checksum mismatch. A single flag works as before |
 | `--health-probe-bind-address` | `:8081` | HTTP health/readiness probe listener |
 | `--mirrors` | `false` | Register the mirror controller and generation preparation/cleanup hooks |
 | `--mirror-network-policy-enforced` | `false` | Require the administrator's CNI qualification before mirroring |

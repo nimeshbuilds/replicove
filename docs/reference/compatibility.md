@@ -8,8 +8,12 @@ Replicove compatibility depends on Kubernetes APIs, vCluster profile, storage, a
 | --- | --- | --- | --- | --- |
 | `vcluster-0.37.1-persistent` | 0.37.1 | v1.36.0 | StatefulSet, fresh 1 GiB PVC, Delete retention | Default alpha workflow; survives control-plane pod rescheduling |
 | `vcluster-0.37.1-lab` | 0.37.1 | v1.36.0 | Deployment and emptyDir | Disposable runtime testing; rescheduling can lose guest state |
+| `vcluster-0.37.8-persistent` | 0.37.8 | v1.36.0 | StatefulSet, fresh 1 GiB PVC, Delete retention | Opt-in; contract- and API-tested only, no live validation yet |
+| `vcluster-0.37.8-lab` | 0.37.8 | v1.36.0 | Deployment (Recreate strategy) and emptyDir | Opt-in; contract- and API-tested only, no live validation yet |
 
-The pinned chart archive SHA-256 is `afb57fb5f2e3088519ffa9112fa0bfc3543bc3465f86f7e7e655ba30aea0d969`. Runtime catalog provenance is recorded in [upstream notes](../upstream.md) and [`internal/catalog`](../../internal/catalog/). Images are not all digest-locked; that work remains tracked in [issue #6](https://github.com/nimeshbuilds/replicove/issues/6).
+The 0.37.1 profiles remain the defaults (the CLI `--profile` default is `vcluster-0.37.1-persistent`). The 0.37.8 profiles have passed chart render/RBAC contract tests and envtest API integration tests; their live end-to-end run is pending on hosted CI, and no live validation of 0.37.8 is claimed. A replica keeps the profile and chart it recorded at creation; an operator that knows both versions keeps reconciling 0.37.1 replicas on 0.37.1.
+
+The 0.37.1 chart archive SHA-256 is `afb57fb5f2e3088519ffa9112fa0bfc3543bc3465f86f7e7e655ba30aea0d969`; the 0.37.8 archive SHA-256 is `c61e7d6c148a2a8aa405e48275dd60a302912c251273aa022621dcf2ef323a96`. Runtime catalog provenance is recorded in [upstream notes](../upstream.md) and [`internal/catalog`](../../internal/catalog/). Images are not all digest-locked; that work remains tracked in [issue #6](https://github.com/nimeshbuilds/replicove/issues/6).
 
 vCluster 0.37.1 permits one runtime per host namespace. New managed requests wait for capacity when another managed reservation/runtime occupies the destination; waiting consumes the original TTL. Use another administrator-granted destination or an explicitly supported existing target. A [pool](../guides/pools.md) renders separate managed destinations and host quotas; it does not remove the one-runtime constraint. Managed mirror resets retire their old runtime before provisioning a replacement and therefore have downtime. Replicove never removes unrelated runtimes to make room.
 

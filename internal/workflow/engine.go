@@ -210,7 +210,7 @@ func (w *Engine) Reconcile(ctx context.Context, obj *api.ClusterReplica) (ctrl.R
 		workload := &unstructured.Unstructured{}
 		workload.SetAPIVersion("apps/v1")
 		workload.SetKind("Deployment")
-		if obj.Spec.Profile == catalog.PersistentProfile {
+		if catalog.IsPersistent(obj.Spec.Profile) {
 			workload.SetKind("StatefulSet")
 		}
 		if err := w.Client.Get(ctx, client.ObjectKey{Namespace: obj.Namespace, Name: obj.Status.Runtime.ReleaseName}, workload); err != nil {

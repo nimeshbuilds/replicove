@@ -17,6 +17,12 @@ mkdir -p "$E2E_RESULTS"
 export KUBECONFIG="$work_dir/host.kubeconfig"
 cluster="cr-e2e-$(date +%s)-$$"
 namespace=replica-lab
+# This lifecycle exercises a lab (Deployment) profile; the default is unchanged.
+profile="${E2E_PROFILE:-vcluster-0.37.1-lab}"
+case "$profile" in
+  vcluster-0.37.1-lab|vcluster-0.37.8-lab) ;;
+  *) echo "E2E_PROFILE must be a lab profile, got $profile" >&2; exit 1 ;;
+esac
 node_image='kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed'
 created=false
 hk() { kubectl --kubeconfig "$work_dir/host.kubeconfig" --context "kind-$cluster" "$@"; }
@@ -73,7 +79,7 @@ metadata:
   name: $1
   namespace: $namespace
 spec:
-  profile: vcluster-0.37.1-lab
+  profile: $profile
   ttl: $2
   cleanupPolicy: HelmReleaseOnly
 YAML
@@ -99,6 +105,7 @@ echo 'Testing a real vCluster, guest workload, and operator restart.'
 create_replica ttl 8m
 hk -n "$namespace" wait clusterreplica/ttl --for=condition=RuntimeReady --timeout=300s
 release=$(reference ttl)
+[[ "$(hk -n "$namespace" get clusterreplica ttl -o jsonpath='{.status.runtime.profile}')" == "$profile" ]]
 owner=$(hk -n "$namespace" get clusterreplica ttl -o jsonpath='{.metadata.uid}')
 deployment_uid=$(hk -n "$namespace" get deployment "$release" -o jsonpath='{.metadata.uid}')
 expires=$(hk -n "$namespace" get clusterreplica ttl -o jsonpath='{.status.expiresAt}')

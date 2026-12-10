@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/evanphx/json-patch/v5 v5.9.11
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/spf13/cobra v1.10.2
 	helm.sh/helm/v4 v4.3.0
 	k8s.io/api v0.37.0
